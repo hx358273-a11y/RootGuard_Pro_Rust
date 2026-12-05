@@ -1,0 +1,6 @@
+id=rootguard_pro
+name=RootGuard Pro (Rust)
+version=v2.0-preview
+versionCode=200
+author=RootGuard
+description=Rust-based Root process monitor; monitor-only preview build
