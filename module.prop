@@ -1,0 +1,6 @@
+id=rootguard_pro
+name=RootGuard Pro (Rust)
+version=v2.1-monitor
+versionCode=210
+author=RootGuard
+description=基於 Rust 的 Root 白名單即時監控模組（僅監控模式：只記錄，不凍結、不擊殺、不停用應用）
