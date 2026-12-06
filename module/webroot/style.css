@@ -20,3 +20,9 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#b9d5ff;font-size:13px;mar
 .tag.warn{background:#7c2d12;color:#fed7aa}
 #error{color:#ff8585;white-space:pre-wrap;min-height:1em}
 .tag.exempt{background:#4c1d95;color:#ddd6fe}
+label{display:block;margin:10px 0 4px;color:#9fb3c8;font-size:14px}
+select{width:100%;background:#0f172a;color:#e8eef7;border:1px solid #334155;border-radius:8px;padding:10px;font-size:15px}
+.warn{color:#ffb4b4;background:#3b1515;border:1px solid #7f1d1d;border-radius:8px;padding:10px;font-size:14px}
+.hint{color:#8aa0b8;font-size:13px;margin:8px 0}
+.notice.danger{color:#ff9b9b}
+[hidden]{display:none!important}

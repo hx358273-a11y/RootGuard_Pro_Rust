@@ -1,4 +1,6 @@
+mod action;
 mod config;
+mod ipc;
 mod scanner;
 mod util;
 mod whitelist;
@@ -17,7 +19,7 @@ use std::{
 };
 use util::{log_event, ROOT};
 
-const VERSION: &str = "2.1.2";
+const VERSION: &str = "2.1.4";
 
 /// Files whose change triggers a config / whitelist reload.
 const WATCH_NAMES: [&str; 8] = [
@@ -159,7 +161,7 @@ fn daemon() -> i32 {
         "daemon_start",
         json!({
             "version": VERSION,
-            "mode": "monitor",
+            "mode": cfg.mode.clone(),
             "scan_interval": cfg.scan_interval,
             "inotify": ifd >= 0,
             "whitelist": wl.summary(),
@@ -167,6 +169,11 @@ fn daemon() -> i32 {
     );
 
     let mut seen: HashSet<Key> = HashSet::new();
+    // Process instances already handed to the enforcement module (whatever the
+    // outcome), so a failing uninstall never turns into a kill loop.
+    let mut handled: HashSet<Key> = HashSet::new();
+    let mut breaker = action::Breaker::new();
+    let started = Instant::now();
     let mut last_counts: Option<Counts> = None;
     let mut reload = false;
     let mut ticks: u32 = 0;
@@ -222,7 +229,49 @@ fn daemon() -> i32 {
                         log_event(f.kind, serde_json::to_value(f).unwrap_or(Value::Null));
                     }
                 }
+                // Enforcement (mode = "uninstall" only). A confirmed finding
+                // is handled at most once per process instance; action::enforce
+                // repeats the whitelist/exemption checks itself and fails open.
+                // Never during the first 60 s of the daemon.
+                if cfg.mode == "uninstall"
+                    && cfg.enabled == 1
+                    && wl.complete
+                    && started.elapsed() >= Duration::from_secs(60)
+                {
+                    let todo: Vec<(Key, scanner::Finding)> = res
+                        .findings
+                        .iter()
+                        .filter(|kf| kf.1.kind == "unauthorized_root" && !handled.contains(&kf.0))
+                        .cloned()
+                        .collect();
+                    for (k, f) in todo {
+                        if STOP.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        handled.insert(k);
+                        match action::enforce(&f, k, &cfg, &STOP, &mut breaker) {
+                            action::Outcome::Done => reload = true,
+                            action::Outcome::Released => {
+                                reload = true;
+                                log_event(
+                                    "enforce_released",
+                                    json!({"uid": f.uid, "packages": f.packages}),
+                                );
+                            }
+                            action::Outcome::Skipped(reason) => {
+                                // a sibling process of an app that was just handled
+                                if reason != "process_gone" {
+                                    log_event(
+                                        "enforce_skipped",
+                                        json!({"uid": f.uid, "packages": f.packages, "reason": reason}),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 seen.retain(|k| res.alive.contains(k));
+                handled.retain(|k| res.alive.contains(k));
                 if last_counts.as_ref() != Some(&res.counts) {
                     log_event(
                         "scan_summary",
@@ -294,6 +343,30 @@ fn managers_edit(kind: &str, pkg: &str, add: bool) -> Result<Vec<String>, String
     Ok(lines)
 }
 
+fn config_set(key: &str, value: &str) -> Result<Config, String> {
+    fn range(v: &str, lo: u64, hi: u64) -> Result<u64, String> {
+        match v.parse::<u64>() {
+            Ok(n) if n >= lo && n <= hi => Ok(n),
+            _ => Err(format!("value must be a number between {lo} and {hi}")),
+        }
+    }
+    let mut c = Config::load();
+    match key {
+        "mode" => {
+            if value != "monitor" && value != "uninstall" {
+                return Err("mode must be monitor or uninstall".into());
+            }
+            c.mode = value.to_string();
+        }
+        "enabled" => c.enabled = range(value, 0, 1)? as u8,
+        "scan_interval" => c.scan_interval = range(value, 1, 60)?,
+        "grace_ms" => c.grace_ms = range(value, 500, 10000)?,
+        _ => return Err("unknown config key".into()),
+    }
+    c.save().map_err(|e| e.to_string())?;
+    Ok(c)
+}
+
 fn cli(args: &[String]) {
     let cmd = args.first().map(String::as_str).unwrap_or("status");
     match cmd {
@@ -304,7 +377,7 @@ fn cli(args: &[String]) {
                 "version": VERSION,
                 "running": pid.is_some(),
                 "pid": pid,
-                "mode": "monitor",
+                "mode": cfg.mode.clone(),
                 "config": cfg,
             }));
         }
@@ -386,6 +459,13 @@ fn cli(args: &[String]) {
             None => out_err("usage: manager-remove <package>"),
         },
         "config-get" => out_ok(json!(Config::load())),
+        "config-set" => match (args.get(1), args.get(2)) {
+            (Some(k), Some(v)) => match config_set(k, v) {
+                Ok(c) => out_ok(json!(c)),
+                Err(e) => out_err(&e),
+            },
+            _ => out_err("usage: config-set <mode|enabled|scan_interval|grace_ms> <value>"),
+        },
         "log-tail" => {
             let n = args
                 .get(1)
@@ -397,9 +477,26 @@ fn cli(args: &[String]) {
             lines.reverse();
             out_ok(json!(lines));
         }
+        "log-export" => match ipc::log_export() {
+            Ok(v) => out_ok(v),
+            Err(e) => out_err(&e),
+        },
+        "log-text" => {
+            let n = args
+                .get(1)
+                .and_then(|x| x.parse::<usize>().ok())
+                .unwrap_or(200)
+                .clamp(1, 2000);
+            match ipc::log_text(n) {
+                Ok(v) => out_ok(v),
+                Err(e) => out_err(&e),
+            }
+        }
         "log-clear" => {
-            let _ = fs::remove_file(log_path());
-            let _ = fs::remove_file(format!("{}.1", log_path()));
+            for p in [log_path(), format!("{ROOT}/killed.log")] {
+                let _ = fs::remove_file(format!("{p}.1"));
+                let _ = fs::remove_file(p);
+            }
             out_ok(json!("cleared"));
         }
         "stop" => match daemon_running() {
@@ -416,7 +513,7 @@ fn cli(args: &[String]) {
         _ => out_err(
             "unknown command; try: status scan whitelist custom-list custom-add <pkg> \
              custom-remove <pkg> manager-list manager-add <type> <pkg> manager-remove <pkg> \
-             config-get log-tail [n] log-clear stop",
+             config-get config-set <key> <value> log-tail [n] log-export log-text [n] log-clear stop",
         ),
     }
 }

@@ -2,6 +2,8 @@
 const RG = '/data/adb/modules/rootguard_pro/bin/rootguardd';
 const $ = (id) => document.getElementById(id);
 let seq = 0;
+let currentMode = 'monitor';
+let modeArmed = false;
 
 function showError(e) { $('error').textContent = e ? String(e.message || e) : ''; }
 
@@ -30,7 +32,7 @@ function cli(args) {
         if (j.ok) finish(resolve, j.data); else finish(reject, new Error(j.error || '未知錯誤'));
       } catch (e) { finish(reject, new Error('無法解析輸出：' + String(text).slice(0, 200))); }
     };
-    const timer = setTimeout(() => finish(reject, new Error('逾時（15 秒）')), 15000);
+    const timer = setTimeout(() => finish(reject, new Error('逾時（30 秒）')), 30000);
     window[cb] = (errno, stdout, stderr) => {
       if (errno) finish(reject, new Error(String(stderr || ('指令失敗 (' + errno + ')'))));
       else parse(stdout);
@@ -42,14 +44,53 @@ function cli(args) {
   });
 }
 
+// Thin wrapper around cli() so new features read like apiCall('log-export').
+function apiCall(cmd, args) { return cli([cmd].concat(args || [])); }
+
 async function guard(fn) { try { showError(null); await fn(); } catch (e) { showError(e); } }
 
 function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); }
 function tag(text, cls) { const s = document.createElement('span'); s.className = 'tag ' + cls; s.textContent = text; return s; }
 
+function showMode(mode) {
+  currentMode = mode;
+  $('mode').value = mode;
+  const b = $('mode-banner');
+  if (mode === 'uninstall') {
+    b.className = 'notice danger';
+    b.textContent = '處置模式：uninstall · 未授權的 Root 應用會被凍結、擊殺、拔權限並卸載';
+  } else {
+    b.className = 'notice';
+    b.textContent = '監控模式 · 只記錄，不凍結、不擊殺、不卸載任何應用';
+  }
+}
+
+function resetModeConfirm() {
+  modeArmed = false;
+  $('confirm-text').hidden = true;
+  $('btn-mode').textContent = '套用模式';
+}
+
+async function saveMode() {
+  const mode = $('mode').value;
+  if (mode === currentMode) { resetModeConfirm(); return; }
+  if (mode === 'uninstall' && !modeArmed) {
+    modeArmed = true;
+    $('confirm-text').hidden = false;
+    $('confirm-text').textContent = '確認啟用 uninstall？之後被確認未授權的 Root 應用會被凍結、擊殺、拔除權限並直接卸載（資料一併刪除，無法復原）。請先確認「白名單完整：是」。';
+    $('btn-mode').textContent = '再按一次確認啟用';
+    return;
+  }
+  resetModeConfirm();
+  const c = await cli(['config-set', 'mode', mode]);
+  showMode(c.mode);
+  await loadStatus();
+}
+
 async function loadStatus() {
   const d = await cli(['status']);
   $('status').textContent = JSON.stringify(d, null, 2);
+  showMode(d.config.mode);
 }
 
 async function doScan() {
@@ -143,7 +184,67 @@ async function loadLog() {
   $('log').textContent = lines.length ? lines.join('\n') : '（沒有日誌）';
 }
 
+function showExport(msg) { $('export-result').textContent = msg; }
+
+async function exportLog() {
+  const d = await apiCall('log-export');
+  const path = (d && typeof d.path === 'string') ? d.path : '';
+  showExport(path ? ('已匯出，儲存路徑：' + path) : '已匯出，但未取得儲存路徑。');
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_) { /* fall through to the legacy path */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function shareLog() {
+  let text = '';
+  const d = await apiCall('log-text', ['500']);
+  if (d && typeof d.text === 'string' && !d.empty) text = d.text;
+  if (!text) {
+    const lines = await cli(['log-tail', '200']);
+    text = (lines && lines.length) ? lines.join('\n') : '（沒有日誌）';
+  }
+  if (typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ title: 'RootGuard Pro 日誌', text: text });
+      showExport('已開啟系統分享面板。');
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') {
+        showExport('已取消分享。');
+        return;
+      }
+      // No share target / unsupported payload: use the clipboard instead.
+    }
+  }
+  const copied = await copyText(text);
+  showExport(copied ? '已複製日誌到剪貼簿。' : '此環境不支援分享與剪貼簿，請改用「匯出至 Download」。');
+}
+
 $('btn-status').addEventListener('click', () => guard(loadStatus));
+$('btn-mode').addEventListener('click', () => guard(saveMode));
+$('mode').addEventListener('change', resetModeConfirm);
 $('btn-scan').addEventListener('click', () => guard(doScan));
 $('btn-wl').addEventListener('click', () => guard(loadWhitelist));
 $('btn-add').addEventListener('click', () => guard(() => addCustom($('pkg').value)));
@@ -151,6 +252,8 @@ for (const b of document.querySelectorAll('button.quick')) {
   b.addEventListener('click', () => guard(() => addCustom(b.dataset.pkg)));
 }
 $('btn-log').addEventListener('click', () => guard(loadLog));
+$('btn-export').addEventListener('click', () => guard(exportLog));
+$('btn-share').addEventListener('click', () => guard(shareLog));
 $('btn-clear').addEventListener('click', () => guard(async () => { await cli(['log-clear']); await loadLog(); }));
 
 guard(async () => { await loadStatus(); await loadWhitelist(); });

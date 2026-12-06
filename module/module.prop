@@ -1,6 +1,6 @@
 id=rootguard_pro
 name=RootGuard Pro (Rust)
-version=v2.1.3-monitor
-versionCode=213
-author=zako~
-description=基於 Rust 的 Root 白名單即時監控模組（僅監控模式：只記錄，不凍結、不擊殺、不停用應用）(嚴格模式：如果檢測到有UID=0但是不在管理器的白名單內，自動執行：殺死應用，剝奪設備管理員權限+懸浮窗權限+無障礙權限，並以root權限靜默卸載）GitHub:https://github.com/hx358273-a11y/RootGuard_Pro_v2.1_Rust
+version=v2.1.4
+versionCode=214
+author=hx358273-a11y
+description=基於 Rust 的 Root 白名單即時監控與處置模組。monitor：只記錄；uninstall：凍結→擊殺→剝奪設備管理員/懸浮窗/無障礙→卸載（含多重安全閘，白名單不完整時一律放行）。GitHub:https://github.com/hx358273-a11y/RootGuard_Pro_v2.1_Rust

@@ -1,4 +1,4 @@
-use crate::util::{valid_package, ROOT};
+use crate::util::{self, valid_package, ROOT};
 use serde::{Deserialize, Serialize};
 use std::fs;
 
@@ -40,9 +40,18 @@ impl Config {
         c.scan_interval = c.scan_interval.clamp(1, 60);
         c.grace_ms = c.grace_ms.clamp(500, 10000);
         c.extra_exempt.retain(|p| valid_package(p));
-        // This build contains no enforcement code. Whatever "mode" the file
-        // says, the effective mode is always monitor-only.
-        c.mode = "monitor".into();
+        // Fail-open: only the exact value "uninstall" enables enforcement.
+        // Anything else (missing, typo, future value) stays monitor-only.
+        c.mode = match c.mode.as_str() {
+            "uninstall" => "uninstall".into(),
+            _ => "monitor".into(),
+        };
         c
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        util::ensure_dir()?;
+        let text = serde_json::to_string_pretty(self).unwrap_or_default();
+        util::atomic_write(&Self::path(), &(text + "\n"))
     }
 }

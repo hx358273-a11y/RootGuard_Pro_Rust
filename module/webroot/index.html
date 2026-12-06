@@ -9,13 +9,25 @@
 <body>
 <main>
   <h1>RootGuard Pro</h1>
-  <p class="notice">僅監控模式 · 只記錄，不凍結、不擊殺、不停用任何應用</p>
+  <p id="mode-banner" class="notice">讀取中…</p>
   <p id="error" role="alert"></p>
 
   <section>
     <h2>狀態</h2>
     <pre id="status">尚未讀取</pre>
     <button id="btn-status">重新讀取</button>
+  </section>
+
+  <section>
+    <h2>處置模式</h2>
+    <label for="mode">模式</label>
+    <select id="mode">
+      <option value="monitor">monitor — 只記錄</option>
+      <option value="uninstall">uninstall — 凍結＋擊殺＋拔權限＋卸載</option>
+    </select>
+    <p id="confirm-text" class="warn" hidden></p>
+    <button id="btn-mode">套用模式</button>
+    <p class="hint">uninstall 只處理「白名單完整時」被確認未授權的單一套件；系統應用、共用 UID、Root 管理器、由 root 框架授權的進程永遠不會被處理，且 1 小時內最多處置 3 個套件。</p>
   </section>
 
   <section>
@@ -46,7 +58,10 @@
   <section>
     <h2>事件日誌</h2>
     <button id="btn-log">讀取最後 50 筆</button>
+    <button id="btn-export">匯出至 Download</button>
+    <button id="btn-share">分享日誌</button>
     <button id="btn-clear">清空日誌</button>
+    <p id="export-result" role="status"></p>
     <pre id="log">尚未讀取</pre>
   </section>
 </main>
