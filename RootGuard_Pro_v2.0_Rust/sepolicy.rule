@@ -1,2 +1,0 @@
-# No additional SELinux allow rules are required by this monitor-only preview.
-# Access denials are logged; the module does not attempt to weaken SELinux policy.
