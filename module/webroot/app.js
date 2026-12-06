@@ -1,11 +1,105 @@
 'use strict';
+
 const RG = '/data/adb/modules/rootguard_pro/bin/rootguardd';
+const GITHUB_AUTHOR = 'https://github.com/hx358273-a11y/RootGuard_Pro_v2.1_Rust';
+const GITHUB_GLASS = 'https://github.com/Kyant0/AndroidLiquidGlass';
 const $ = (id) => document.getElementById(id);
+const PAGES = 4;
+const GLASS_KEY = 'rg.glass';
+const VIBE_KEY = 'rg.vibe';
+
 let seq = 0;
 let currentMode = 'monitor';
+let pendingMode = 'monitor';
 let modeArmed = false;
+let busy = false;
+let page = 0;
+let loadedProcs = false;
+let wlState = { complete: false, managerPackages: [], managers: [] };
 
-function showError(e) { $('error').textContent = e ? String(e.message || e) : ''; }
+const track = $('track');
+const viewport = $('viewport');
+const tabs = Array.from(document.querySelectorAll('.tab'));
+const panels = Array.from(document.querySelectorAll('.page'));
+const modeCards = Array.from(document.querySelectorAll('.mode-card'));
+
+/* ------------------------------------------------------------- utilities --- */
+
+function storeGet(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function storeSet(key, value) {
+  try { localStorage.setItem(key, value); } catch (_) { /* private mode */ }
+}
+
+function haptic(ms) {
+  const t = $('vibrate-toggle');
+  if (t && !t.checked) return;
+  try {
+    if (navigator.vibrate) navigator.vibrate(ms);
+  } catch (_) { /* ignore */ }
+}
+
+let toastTimer = 0;
+function toast(msg) {
+  const t = $('toast');
+  if (!t) return;
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+function showError(e) {
+  const box = $('error');
+  const msg = e ? String(e.message || e) : '';
+  if (!box) return;
+  box.textContent = msg;
+  box.classList.toggle('show', !!msg);
+}
+
+function clear(el) {
+  while (el.firstChild) el.removeChild(el.firstChild);
+}
+
+function tag(text, cls) {
+  const s = document.createElement('span');
+  s.className = 'tag ' + cls;
+  s.textContent = text;
+  return s;
+}
+
+function chip(text, cls) {
+  const s = document.createElement('span');
+  s.className = 'chip' + (cls ? ' ' + cls : '');
+  s.textContent = text;
+  return s;
+}
+
+function fmtMs(us) {
+  return us >= 1000 ? (us / 1000).toFixed(2) + ' ms' : us + ' µs';
+}
+
+function kindTag(kind) {
+  const map = {
+    candidate: ['未授權', 'candidate'],
+    authorized: ['已授權', 'authorized'],
+    manager: ['管理器', 'manager'],
+    system: ['系統', 'system'],
+    unattributed: ['未歸屬', 'unattributed'],
+    exempt: ['豁免', 'manager']
+  };
+  const m = map[kind] || [kind || '未知', 'system'];
+  return tag(m[0], m[1]);
+}
+
+/* ------------------------------------------------------------------- CLI --- */
 
 // Only [A-Za-z0-9_.-] tokens are ever placed into the command line.
 function cli(args) {
@@ -29,8 +123,11 @@ function cli(args) {
     const parse = (text) => {
       try {
         const j = JSON.parse(String(text).trim());
-        if (j.ok) finish(resolve, j.data); else finish(reject, new Error(j.error || '未知錯誤'));
-      } catch (e) { finish(reject, new Error('無法解析輸出：' + String(text).slice(0, 200))); }
+        if (j.ok) finish(resolve, j.data);
+        else finish(reject, new Error(j.error || '未知錯誤'));
+      } catch (e) {
+        finish(reject, new Error('無法解析輸出：' + String(text).slice(0, 200)));
+      }
     };
     const timer = setTimeout(() => finish(reject, new Error('逾時（30 秒）')), 30000);
     window[cb] = (errno, stdout, stderr) => {
@@ -40,117 +137,398 @@ function cli(args) {
     try {
       const r = ksu.exec(cmd, '{}', cb);
       if (typeof r === 'string') parse(r); // old synchronous API
-    } catch (e) { finish(reject, e); }
+    } catch (e) {
+      finish(reject, e);
+    }
   });
 }
 
-// Thin wrapper around cli() so new features read like apiCall('log-export').
-function apiCall(cmd, args) { return cli([cmd].concat(args || [])); }
+function apiCall(cmd, args) {
+  return cli([cmd].concat(args || []));
+}
 
-async function guard(fn) { try { showError(null); await fn(); } catch (e) { showError(e); } }
+async function guard(fn) {
+  try {
+    showError(null);
+    await fn();
+  } catch (e) {
+    showError(e);
+  }
+}
 
-function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); }
-function tag(text, cls) { const s = document.createElement('span'); s.className = 'tag ' + cls; s.textContent = text; return s; }
+/* ------------------------------------------------------------- navigation --- */
+
+function goPage(index, instant) {
+  page = Math.max(0, Math.min(PAGES - 1, index));
+  track.style.transition = instant ? 'none' : '';
+  track.style.transform = 'translate3d(' + (-25 * page) + '%, 0, 0)';
+  if (instant) {
+    // Force the transition reset after the first paint.
+    requestAnimationFrame(() => { track.style.transition = ''; });
+  }
+  tabs.forEach((b, i) => {
+    const on = i === page;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  panels.forEach((p, i) => p.setAttribute('aria-hidden', String(i !== page)));
+  const pill = $('pill');
+  if (pill) pill.style.left = 'calc(' + (page * 25) + '% + 4px)';
+  if (page === 1 && !loadedProcs) {
+    loadedProcs = true;
+    guard(loadProcs);
+  }
+}
+
+function bindNavigation() {
+  tabs.forEach((b) => b.addEventListener('click', () => {
+    const i = Number(b.dataset.page);
+    if (i !== page) {
+      goPage(i);
+      haptic(8);
+    }
+  }));
+
+  let drag = null;
+  let suppressClick = false;
+
+  viewport.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.target.closest('input, textarea, select')) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, active: false };
+  });
+
+  viewport.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (!drag.active) {
+      if (Math.abs(dx) < 10) return;
+      if (Math.abs(dx) < Math.abs(dy) * 1.15) { drag = null; return; }
+      drag.active = true;
+      suppressClick = true;
+      try { viewport.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+      track.style.transition = 'none';
+    }
+    let d = dx;
+    if ((page === 0 && d > 0) || (page === PAGES - 1 && d < 0)) d *= 0.35;
+    drag.dx = d;
+    track.style.transform = 'translate3d(calc(' + (-25 * page) + '% + ' + d + 'px), 0, 0)';
+  });
+
+  function endDrag() {
+    if (!drag) return;
+    const dx = drag.dx;
+    const wasActive = drag.active;
+    drag = null;
+    track.style.transition = '';
+    if (!wasActive) return;
+    setTimeout(() => { suppressClick = false; }, 60);
+    if (dx <= -56 && page < PAGES - 1) goPage(page + 1);
+    else if (dx >= 56 && page > 0) goPage(page - 1);
+    else goPage(page);
+    haptic(8);
+  }
+
+  viewport.addEventListener('pointerup', endDrag);
+  viewport.addEventListener('pointercancel', () => {
+    if (!drag) return;
+    drag = null;
+    track.style.transition = '';
+    goPage(page);
+  });
+
+  // A swipe must never turn into a click on a card/button underneath.
+  viewport.addEventListener('click', (e) => {
+    if (!suppressClick) return;
+    e.preventDefault();
+    e.stopPropagation();
+    suppressClick = false;
+  }, true);
+
+  // ---------------------------------------------------- draggable capsule ---
+  // The liquid-glass capsule can be dragged across the four tabs; it follows
+  // the finger, tickles the nearest tab and snaps to it on release. This is
+  // the WebView equivalent of LiquidBottomTabs' damped drag.
+  const navEl = $('nav');
+  const navPill = $('pill');
+  let barDrag = null;
+  let barMoved = false;
+
+  const restLeft = (i) => 'calc(' + i * 25 + '% + 4px)';
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  navEl.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    barDrag = { id: e.pointerId, x: e.clientX, page, dx: 0, moved: false, near: page };
+    barMoved = false;
+  });
+
+  navEl.addEventListener('pointermove', (e) => {
+    if (!barDrag || e.pointerId !== barDrag.id) return;
+    const raw = e.clientX - barDrag.x;
+    if (!barDrag.moved) {
+      if (Math.abs(raw) < 6) return;
+      barDrag.moved = true;
+      barMoved = true;
+      navEl.classList.add('dragging');
+      try { navEl.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    }
+    const r = navEl.getBoundingClientRect();
+    const tabW = r.width / 4;
+    const base = barDrag.page * tabW + 4;
+    const left = clamp(base + raw, 4, r.width - tabW + 4);
+    barDrag.dx = left - base;
+    navPill.style.left = left + 'px';
+
+    const near = clamp(Math.round((left - 4) / tabW), 0, 3);
+    if (near !== barDrag.near) {
+      barDrag.near = near;
+      tabs.forEach((t, i) => t.classList.toggle('near', i === near));
+      haptic(4);
+    }
+
+    // The page under the bar peeks a few pixels in the drag direction.
+    const peek = clamp(barDrag.dx * 0.055, -16, 16);
+    track.style.transition = 'none';
+    track.style.transform = 'translate3d(calc(' + (-25 * barDrag.page) + '% + ' + peek + 'px), 0, 0)';
+  });
+
+  function endBarDrag() {
+    if (!barDrag) return;
+    const d = barDrag;
+    barDrag = null;
+    navEl.classList.remove('dragging');
+    tabs.forEach((t) => t.classList.remove('near'));
+
+    if (!d.moved) {
+      navPill.style.left = restLeft(page);
+      return;
+    }
+
+    const r = navEl.getBoundingClientRect();
+    const tabW = r.width / 4;
+    const base = d.page * tabW + 4;
+    const finalLeft = clamp(base + d.dx, 4, r.width - tabW + 4);
+    const target = clamp(Math.round((finalLeft - 4) / tabW), 0, 3);
+
+    track.style.transition = '';
+    navPill.style.left = restLeft(target);
+    goPage(target);
+    haptic(10);
+    setTimeout(() => { barMoved = false; }, 80);
+  }
+
+  navEl.addEventListener('pointerup', endBarDrag);
+  // Fallback for the rare case where pointer capture is unavailable.
+  window.addEventListener('pointerup', endBarDrag);
+  navEl.addEventListener('pointercancel', () => {
+    if (!barDrag) return;
+    barDrag = null;
+    navEl.classList.remove('dragging');
+    tabs.forEach((t) => t.classList.remove('near'));
+    navPill.style.left = restLeft(page);
+    track.style.transition = '';
+    goPage(page);
+  });
+
+  // A drag that started on a tab must not also trigger that tab's click.
+  navEl.addEventListener('click', (e) => {
+    if (!barMoved) return;
+    e.preventDefault();
+    e.stopPropagation();
+    barMoved = false;
+  }, true);
+
+  // Moving specular light inside the glass bar.
+  const trackLight = (e) => {
+    const r = navEl.getBoundingClientRect();
+    navEl.style.setProperty('--gx', (((e.clientX - r.left) / r.width) * 100).toFixed(1) + '%');
+    navEl.style.setProperty('--gy', (((e.clientY - r.top) / r.height) * 100).toFixed(1) + '%');
+  };
+  navEl.addEventListener('pointerdown', trackLight);
+  navEl.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse' || e.buttons) trackLight(e);
+  });
+}
+
+/* ------------------------------------------------------------------ mode --- */
+
+function renderMode() {
+  const changing = pendingMode !== currentMode;
+  modeCards.forEach((c) => {
+    const sel = c.dataset.mode === pendingMode;
+    c.classList.toggle('selected', sel);
+    c.setAttribute('aria-checked', String(sel));
+  });
+
+  const badge = $('mode-current');
+  badge.textContent = currentMode;
+  badge.classList.toggle('bad', currentMode === 'uninstall');
+
+  $('mode-banner').textContent = currentMode === 'uninstall'
+    ? 'Uninstall 模式：已確認未授權的單一套件會被凍結、擊殺、拔除權限並卸載。'
+    : 'Monitor 模式：只記錄事件，不凍結、不擊殺、不變更權限、不移除任何應用。';
+
+  const btn = $('btn-apply');
+  btn.disabled = !changing || busy;
+  btn.textContent = !changing ? '目前模式' : (modeArmed ? '再按一次確認' : '確定套用');
+  const danger = changing && pendingMode === 'uninstall';
+  btn.classList.toggle('primary', !changing || pendingMode === 'monitor');
+  btn.classList.toggle('danger', danger);
+  btn.classList.toggle('block', true);
+
+  const risky = changing && pendingMode === 'uninstall';
+  const warn = $('mode-warn');
+  warn.hidden = !risky;
+  if (risky) {
+    warn.textContent = modeArmed
+      ? '最後確認：啟用 uninstall 後，被判定未授權的 Root 應用會被直接卸載，資料無法復原。確定要啟用嗎？'
+      : '提醒：uninstall 會真的卸載套件（pm uninstall --user 0）。請先確認「白名單完整」，並在備用機測試。';
+  }
+}
 
 function showMode(mode) {
   currentMode = mode;
-  $('mode').value = mode;
-  const b = $('mode-banner');
-  if (mode === 'uninstall') {
-    b.className = 'notice danger';
-    b.textContent = '處置模式：uninstall · 未授權的 Root 應用會被凍結、擊殺、拔權限並卸載';
-  } else {
-    b.className = 'notice';
-    b.textContent = '監控模式 · 只記錄，不凍結、不擊殺、不卸載任何應用';
-  }
-}
-
-function resetModeConfirm() {
+  pendingMode = mode;
   modeArmed = false;
-  $('confirm-text').hidden = true;
-  $('btn-mode').textContent = '套用模式';
+  renderMode();
 }
 
-async function saveMode() {
-  const mode = $('mode').value;
-  if (mode === currentMode) { resetModeConfirm(); return; }
-  if (mode === 'uninstall' && !modeArmed) {
+async function applyMode() {
+  if (busy || pendingMode === currentMode) return;
+  if (pendingMode === 'uninstall' && !modeArmed) {
     modeArmed = true;
-    $('confirm-text').hidden = false;
-    $('confirm-text').textContent = '確認啟用 uninstall？之後被確認未授權的 Root 應用會被凍結、擊殺、拔除權限並直接卸載（資料一併刪除，無法復原）。請先確認「白名單完整：是」。';
-    $('btn-mode').textContent = '再按一次確認啟用';
+    renderMode();
+    haptic([12, 40, 12]);
     return;
   }
-  resetModeConfirm();
-  const c = await cli(['config-set', 'mode', mode]);
-  showMode(c.mode);
-  await loadStatus();
+  busy = true;
+  renderMode();
+  try {
+    const c = await cli(['config-set', 'mode', pendingMode]);
+    showMode(c.mode);
+    toast('已切換為 ' + c.mode);
+    haptic([10, 30, 10]);
+    await loadStatus();
+    await loadWhitelist();
+  } finally {
+    busy = false;
+    renderMode();
+  }
 }
+
+/* ---------------------------------------------------------------- status --- */
 
 async function loadStatus() {
   const d = await cli(['status']);
-  $('status').textContent = JSON.stringify(d, null, 2);
+  const v = 'v' + d.version + ' · Rust';
+  $('version-line').textContent = v;
+  $('about-version').textContent = 'v' + d.version;
+  $('about-mode').textContent = d.config.mode;
+  $('stat-run').textContent = d.running ? '執行中' : '未執行';
+  $('stat-run').classList.toggle('ok', !!d.running);
+  $('stat-run').classList.toggle('bad', !d.running);
+  $('run-dot').classList.toggle('on', !!d.running);
+  $('run-dot').title = d.running ? ('rootguardd 執行中 · pid ' + d.pid) : 'rootguardd 未執行';
   showMode(d.config.mode);
 }
 
-async function doScan() {
-  const d = await cli(['scan']);
-  const t = d.elapsed_us >= 1000 ? (d.elapsed_us / 1000).toFixed(2) + ' ms' : d.elapsed_us + ' µs';
-  $('scan-summary').textContent =
-    '掃描進程：' + d.scanned + '\n耗時：' + t + '\n' + JSON.stringify(d.counts) +
-    '\n白名單完整：' + (d.whitelist.complete ? '是' : '否（部分管理器授權無法讀取）');
-  const box = $('findings');
-  clear(box);
-  for (const f of d.findings) {
-    const row = document.createElement('div');
-    row.className = 'item';
-    const left = document.createElement('div');
-    left.appendChild(tag(f.kind === 'unauthorized_root' ? '未授權' : '未驗證', 'warn'));
-    left.appendChild(document.createTextNode(
-      (f.packages.join(', ') || ('uid ' + f.uid)) + '  pid=' + f.pid + '  ' + f.name));
-    row.appendChild(left);
-    if (f.packages.length) {
-      const pkg = f.packages[0];
-      const add = document.createElement('button');
-      add.className = 'small';
-      add.textContent = '加入白名單';
-      let armed = false;
-      add.addEventListener('click', () => {
-        if (!armed) { armed = true; add.textContent = '再按一次確認'; return; }
-        guard(async () => { await cli(['custom-add', pkg]); await doScan(); await loadWhitelist(); });
-      });
-      row.appendChild(add);
-    }
-    box.appendChild(row);
-  }
-  if (!d.findings.length) box.textContent = '沒有發現未授權的 Root 進程。';
+/* ------------------------------------------------------------- whitelist --- */
+
+function managerLabel(m) {
+  const bits = [m.brand || m.name];
+  if (m.package) bits.push(m.package);
+  bits.push(m.status);
+  return bits.join(' · ');
 }
 
 async function loadWhitelist() {
   const d = await cli(['whitelist']);
-  $('wl-summary').textContent = JSON.stringify(d.summary.managers, null, 2) +
-    '\n白名單完整：' + (d.summary.complete ? '是' : '否');
+  const s = d.summary;
+  wlState = {
+    complete: !!s.complete,
+    managerPackages: s.manager_packages || [],
+    managers: s.managers || []
+  };
+
+  $('stat-wl').textContent = s.complete ? '完整' : '不完整';
+  $('stat-wl').classList.toggle('ok', !!s.complete);
+  $('stat-wl').classList.toggle('bad', !s.complete);
+  $('about-wl').textContent = s.complete ? '完整' : '不完整（fail-open）';
+
+  const brands = [];
+  for (const m of wlState.managers) {
+    if (m.package && brands.indexOf(m.brand || m.name) < 0) brands.push(m.brand || m.name);
+  }
+  $('stat-mgr').textContent = brands.length ? brands.join(' / ') : (wlState.managerPackages.length ? wlState.managerPackages.length + ' 個' : '未偵測');
+  $('stat-mgr').title = wlState.managerPackages.join('\n');
+
+  // Whitelist card
+  $('wl-summary').textContent = wlState.managers.length
+    ? wlState.managers.map(managerLabel).join('\n')
+    : '沒有讀到管理器授權名單。';
+
+  const chips = $('wl-chips');
+  clear(chips);
+  chips.appendChild(chip('授權 UID：' + s.allowed_uids, 'ok'));
+  chips.appendChild(chip('已安裝 UID：' + s.installed_uids));
+  chips.appendChild(chip('白名單' + (s.complete ? '完整' : '不完整'), s.complete ? 'ok' : 'bad'));
+
   const box = $('wl-list');
   clear(box);
   for (const a of d.allowed) {
-    const row = document.createElement('div');
-    row.className = 'item';
-    const left = document.createElement('div');
-    for (const s of a.sources) left.appendChild(tag(s, s));
-    left.appendChild(document.createTextNode((a.packages.join(', ') || '(未安裝)') + '  uid=' + a.uid));
-    row.appendChild(left);
-    box.appendChild(row);
+    box.appendChild(itemRow(
+      (a.packages.join(', ') || '(未安裝)') + '  uid=' + a.uid,
+      a.sources,
+      null
+    ));
   }
   for (const e of d.exempt_uids) {
-    const row = document.createElement('div');
-    row.className = 'item';
-    const left = document.createElement('div');
-    left.appendChild(tag('豁免', 'exempt'));
-    left.appendChild(document.createTextNode((e.packages.join(', ') || '(未安裝)') + '  uid=' + e.uid));
-    row.appendChild(left);
-    box.appendChild(row);
+    box.appendChild(itemRow(
+      (e.packages.join(', ') || '(未安裝)') + '  uid=' + e.uid,
+      ['豁免'],
+      null
+    ));
+  }
+  if (!d.allowed.length && !d.exempt_uids.length) {
+    box.appendChild(emptyRow('目前沒有授權或豁免的 UID。'));
   }
   renderCustom(d.custom);
+}
+
+function itemRow(text, tags, right) {
+  const row = document.createElement('div');
+  row.className = 'item';
+  const grow = document.createElement('div');
+  grow.className = 'grow';
+  const line = document.createElement('div');
+  line.className = 'line';
+  for (const t of tags || []) {
+    const cls = t === 'custom' ? 'custom' : (t === '豁免' ? 'manager' : t);
+    line.appendChild(tag(t, cls));
+  }
+  grow.appendChild(line);
+  const p = document.createElement('div');
+  p.className = 'meta';
+  p.textContent = text;
+  grow.appendChild(p);
+  row.appendChild(grow);
+  if (right) row.appendChild(right);
+  return row;
+}
+
+function emptyRow(text) {
+  const row = document.createElement('div');
+  row.className = 'item';
+  const grow = document.createElement('div');
+  grow.className = 'grow';
+  const p = document.createElement('div');
+  p.className = 'meta';
+  p.textContent = text;
+  grow.appendChild(p);
+  row.appendChild(grow);
+  return row;
 }
 
 function renderCustom(list) {
@@ -159,16 +537,25 @@ function renderCustom(list) {
   for (const p of list) {
     const row = document.createElement('div');
     row.className = 'item';
-    const name = document.createElement('span');
-    name.textContent = p;
+    const name = document.createElement('div');
+    name.className = 'grow';
+    const line = document.createElement('div');
+    line.className = 'line';
+    line.appendChild(tag('自訂', 'custom'));
+    line.appendChild(document.createTextNode(p));
+    name.appendChild(line);
     const btn = document.createElement('button');
-    btn.className = 'small danger';
+    btn.className = 'btn ghost small danger-text';
     btn.textContent = '移除';
-    btn.addEventListener('click', () => guard(async () => { renderCustom(await cli(['custom-remove', p])); await loadWhitelist(); }));
+    btn.addEventListener('click', () => guard(async () => {
+      renderCustom(await cli(['custom-remove', p]));
+      await loadWhitelist();
+    }));
     row.appendChild(name);
     row.appendChild(btn);
     box.appendChild(row);
   }
+  if (!list.length) box.appendChild(emptyRow('尚未加入自訂白名單。'));
 }
 
 async function addCustom(p) {
@@ -177,19 +564,156 @@ async function addCustom(p) {
   renderCustom(await cli(['custom-add', pkg]));
   $('pkg').value = '';
   await loadWhitelist();
+  toast('已加入自訂白名單：' + pkg);
 }
+
+/* ------------------------------------------------------------------ procs --- */
+
+async function loadProcs() {
+  $('proc-summary').textContent = '讀取中…';
+  const d = await cli(['root-procs']);
+  const list = d.processes || [];
+  $('proc-summary').textContent = 'UID 0 進程：' + list.length + ' 個 · 白名單'
+    + (d.whitelist_complete ? '完整' : '不完整');
+
+  const chips = $('proc-chips');
+  clear(chips);
+  const counts = { candidate: 0, authorized: 0, manager: 0, system: 0, unattributed: 0 };
+  for (const p of list) counts[p.kind] = (counts[p.kind] || 0) + 1;
+  if (counts.candidate) chips.appendChild(chip('未授權 ' + counts.candidate, 'bad'));
+  if (counts.authorized) chips.appendChild(chip('已授權 ' + counts.authorized, 'ok'));
+  if (counts.manager) chips.appendChild(chip('管理器 ' + counts.manager));
+  if (counts.system) chips.appendChild(chip('系統 ' + counts.system));
+  if (counts.unattributed) chips.appendChild(chip('未歸屬 ' + counts.unattributed, 'warn'));
+
+  const box = $('proc-list');
+  clear(box);
+  for (const p of list) box.appendChild(procRow(p));
+  if (!list.length) box.appendChild(emptyRow('目前沒有 UID 0 的進程。'));
+}
+
+function procRow(p) {
+  const row = document.createElement('div');
+  row.className = 'item';
+
+  const grow = document.createElement('div');
+  grow.className = 'grow';
+
+  const line = document.createElement('div');
+  line.className = 'line';
+  const name = document.createElement('span');
+  name.style.fontWeight = '650';
+  name.textContent = p.name || ('pid ' + p.pid);
+  line.appendChild(name);
+  line.appendChild(kindTag(p.kind));
+  grow.appendChild(line);
+
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  meta.textContent = 'pid ' + p.pid + ' · ppid ' + p.ppid + ' · root(uid 0)'
+    + (p.app_uid ? ' · app uid ' + p.app_uid : ' · app uid 未歸屬');
+  grow.appendChild(meta);
+
+  const pkg = document.createElement('div');
+  pkg.className = 'meta';
+  pkg.textContent = p.packages && p.packages.length
+    ? '套件：' + p.packages.join(', ')
+    : '套件：—';
+  grow.appendChild(pkg);
+
+  const cmd = document.createElement('div');
+  cmd.className = 'cmd';
+  cmd.textContent = p.cmdline || '';
+  grow.appendChild(cmd);
+
+  row.appendChild(grow);
+  return row;
+}
+
+/* ------------------------------------------------------------------- scan --- */
+
+async function doScan() {
+  const d = await cli(['scan']);
+  $('scan-time').textContent = fmtMs(d.elapsed_us);
+  $('scan-summary').textContent = '已掃描 ' + d.scanned + ' 個進程 · '
+    + JSON.stringify(d.counts);
+
+  const chips = $('scan-chips');
+  clear(chips);
+  chips.appendChild(chip('白名單' + (d.whitelist.complete ? '完整' : '不完整'), d.whitelist.complete ? 'ok' : 'bad'));
+  if (d.counts.candidates) chips.appendChild(chip('未授權 ' + d.counts.candidates, 'bad'));
+  if (d.counts.authorized) chips.appendChild(chip('已授權 ' + d.counts.authorized, 'ok'));
+  if (d.counts.exempt) chips.appendChild(chip('豁免 ' + d.counts.exempt));
+  if (d.counts.unattributed) chips.appendChild(chip('未歸屬 ' + d.counts.unattributed, 'warn'));
+
+  const box = $('findings');
+  clear(box);
+  for (const f of d.findings) {
+    const row = document.createElement('div');
+    row.className = 'item';
+    const grow = document.createElement('div');
+    grow.className = 'grow';
+
+    const line = document.createElement('div');
+    line.className = 'line';
+    line.appendChild(tag(f.kind === 'unauthorized_root' ? '未授權' : '未驗證', 'candidate'));
+    const nm = document.createElement('span');
+    nm.style.fontWeight = '650';
+    nm.textContent = f.name || ('pid ' + f.pid);
+    line.appendChild(nm);
+    grow.appendChild(line);
+
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = (f.packages.join(', ') || ('uid ' + f.uid)) + ' · pid ' + f.pid;
+    grow.appendChild(meta);
+
+    const cmd = document.createElement('div');
+    cmd.className = 'cmd';
+    cmd.textContent = f.cmdline || '';
+    grow.appendChild(cmd);
+    row.appendChild(grow);
+
+    if (f.packages.length) {
+      const pkg = f.packages[0];
+      const add = document.createElement('button');
+      add.className = 'btn ghost small';
+      add.textContent = '加入白名單';
+      let armed = false;
+      add.addEventListener('click', () => {
+        if (!armed) {
+          armed = true;
+          add.textContent = '再按一次確認';
+          haptic(10);
+          return;
+        }
+        guard(async () => {
+          await cli(['custom-add', pkg]);
+          await doScan();
+          await loadWhitelist();
+          toast('已加入白名單：' + pkg);
+        });
+      });
+      row.appendChild(add);
+    }
+    box.appendChild(row);
+  }
+  if (!d.findings.length) box.appendChild(emptyRow('沒有發現未授權的 Root 進程。'));
+  haptic(12);
+}
+
+/* ------------------------------------------------------------------- logs --- */
 
 async function loadLog() {
   const lines = await cli(['log-tail', '50']);
   $('log').textContent = lines.length ? lines.join('\n') : '（沒有日誌）';
 }
 
-function showExport(msg) { $('export-result').textContent = msg; }
-
 async function exportLog() {
   const d = await apiCall('log-export');
   const path = (d && typeof d.path === 'string') ? d.path : '';
-  showExport(path ? ('已匯出，儲存路徑：' + path) : '已匯出，但未取得儲存路徑。');
+  $('export-result').textContent = path ? ('已匯出，儲存路徑：' + path) : '已匯出，但未取得儲存路徑。';
+  toast(path ? '日誌已匯出至 Download' : '日誌已匯出');
 }
 
 async function copyText(text) {
@@ -228,32 +752,121 @@ async function shareLog() {
   if (typeof navigator.share === 'function') {
     try {
       await navigator.share({ title: 'RootGuard Pro 日誌', text: text });
-      showExport('已開啟系統分享面板。');
+      $('export-result').textContent = '已開啟系統分享面板。';
       return;
     } catch (e) {
       if (e && e.name === 'AbortError') {
-        showExport('已取消分享。');
+        $('export-result').textContent = '已取消分享。';
         return;
       }
       // No share target / unsupported payload: use the clipboard instead.
     }
   }
   const copied = await copyText(text);
-  showExport(copied ? '已複製日誌到剪貼簿。' : '此環境不支援分享與剪貼簿，請改用「匯出至 Download」。');
+  $('export-result').textContent = copied
+    ? '已複製日誌到剪貼簿。'
+    : '此環境不支援分享與剪貼簿，請改用「匯出至 Download」。';
+  toast(copied ? '已複製日誌' : '無法開啟分享');
 }
 
-$('btn-status').addEventListener('click', () => guard(loadStatus));
-$('btn-mode').addEventListener('click', () => guard(saveMode));
-$('mode').addEventListener('change', resetModeConfirm);
-$('btn-scan').addEventListener('click', () => guard(doScan));
-$('btn-wl').addEventListener('click', () => guard(loadWhitelist));
-$('btn-add').addEventListener('click', () => guard(() => addCustom($('pkg').value)));
-for (const b of document.querySelectorAll('button.quick')) {
-  b.addEventListener('click', () => guard(() => addCustom(b.dataset.pkg)));
-}
-$('btn-log').addEventListener('click', () => guard(loadLog));
-$('btn-export').addEventListener('click', () => guard(exportLog));
-$('btn-share').addEventListener('click', () => guard(shareLog));
-$('btn-clear').addEventListener('click', () => guard(async () => { await cli(['log-clear']); await loadLog(); }));
+/* --------------------------------------------------------------- settings --- */
 
-guard(async () => { await loadStatus(); await loadWhitelist(); });
+function applyGlass(on) {
+  document.body.classList.toggle('glass-off', !on);
+  document.body.classList.toggle('glass-on', on);
+  const t = $('glass-toggle');
+  if (t) t.checked = on;
+  storeSet(GLASS_KEY, on ? '1' : '0');
+}
+
+function initSettings() {
+  applyGlass(storeGet(GLASS_KEY, '1') === '1');
+  $('vibrate-toggle').checked = storeGet(VIBE_KEY, '1') === '1';
+
+  $('glass-toggle').addEventListener('change', (e) => {
+    applyGlass(e.target.checked);
+    haptic(8);
+    toast(e.target.checked ? '已啟用液態玻璃底欄' : '已關閉液態玻璃底欄');
+  });
+  $('vibrate-toggle').addEventListener('change', (e) => {
+    storeSet(VIBE_KEY, e.target.checked ? '1' : '0');
+    if (e.target.checked) haptic(15);
+  });
+
+  for (const [id, url] of [['author-github', GITHUB_AUTHOR], ['glass-github', GITHUB_GLASS]]) {
+    const a = $(id);
+    if (!a) continue;
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      openExternal(url);
+    });
+  }
+}
+
+function openExternal(url) {
+  if (typeof ksu !== 'undefined' && typeof ksu.exec === 'function') {
+    try {
+      const cb = '__rgopen' + (++seq);
+      window[cb] = () => { delete window[cb]; };
+      ksu.exec('/system/bin/am start -a android.intent.action.VIEW -d "' + url + '"', '{}', cb);
+      return;
+    } catch (_) { /* fall through */ }
+  }
+  try { window.open(url, '_blank', 'noopener'); } catch (_) { toast('無法開啟連結'); }
+}
+
+/* ------------------------------------------------------------------- bind --- */
+
+function bindActions() {
+  modeCards.forEach((c) => {
+    const choose = () => {
+      if (busy) return;
+      pendingMode = c.dataset.mode;
+      modeArmed = false;
+      renderMode();
+      haptic(6);
+    };
+    c.addEventListener('click', choose);
+    c.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        choose();
+      }
+    });
+  });
+
+  $('btn-apply').addEventListener('click', () => guard(applyMode));
+  $('btn-refresh-procs').addEventListener('click', () => guard(loadProcs));
+  $('btn-scan').addEventListener('click', () => guard(doScan));
+  $('btn-wl').addEventListener('click', () => guard(loadWhitelist));
+  $('btn-add').addEventListener('click', () => guard(() => addCustom($('pkg').value)));
+  $('pkg').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') guard(() => addCustom($('pkg').value));
+  });
+  for (const b of document.querySelectorAll('button.quick')) {
+    b.addEventListener('click', () => guard(() => addCustom(b.dataset.pkg)));
+  }
+  $('btn-log').addEventListener('click', () => guard(loadLog));
+  $('btn-export').addEventListener('click', () => guard(exportLog));
+  $('btn-share').addEventListener('click', () => guard(shareLog));
+  $('btn-clear').addEventListener('click', () => guard(async () => {
+    await cli(['log-clear']);
+    await loadLog();
+    $('export-result').textContent = '日誌已清空。';
+    toast('日誌已清空');
+  }));
+}
+
+function init() {
+  bindNavigation();
+  bindActions();
+  initSettings();
+  renderMode();
+  goPage(0, true);
+  guard(async () => {
+    await loadStatus();
+    await loadWhitelist();
+  });
+}
+
+init();

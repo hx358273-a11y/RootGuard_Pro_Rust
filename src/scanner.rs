@@ -237,3 +237,116 @@ pub fn scan(w: &Whitelist) -> ScanResult {
     res.elapsed_us = start.elapsed().as_micros() as u64;
     res
 }
+
+/// One euid-0 process for the WebUI process table.
+#[derive(Serialize, Clone)]
+pub struct RootProc {
+    pub pid: u32,
+    pub ppid: u32,
+    /// App UID the process was attributed to (None = unattributed).
+    pub app_uid: Option<u32>,
+    pub name: String,
+    pub cmdline: String,
+    pub selinux: String,
+    /// "system" | "manager" | "authorized" | "unattributed" | "candidate"
+    pub kind: &'static str,
+    pub packages: Vec<String>,
+}
+
+fn framework_domain(ctx: &str) -> bool {
+    ["u:r:ksu:", "u:r:su:", "u:r:magisk:"].iter().any(|p| ctx.starts_with(p))
+}
+
+/// Every process whose effective UID is 0, annotated with attribution and
+/// exemption state. Used by `--cli root-procs` (WebUI process table).
+pub fn root_processes(w: &Whitelist) -> Vec<RootProc> {
+    let mut out = Vec::new();
+    let me = std::process::id();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return out;
+    };
+    for ent in entries.flatten() {
+        let Some(pid) = ent.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid <= 2 || pid == me {
+            continue;
+        }
+        let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+            continue;
+        };
+        let Some(uid_line) = status_field(&status, "Uid:") else {
+            continue;
+        };
+        let ids: Vec<u32> = uid_line
+            .split_whitespace()
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        if ids.len() != 4 || ids[1] != 0 {
+            continue;
+        }
+        let name = status_field(&status, "Name:").unwrap_or("").to_string();
+        let Some((ppid, _start)) = read_stat(pid) else {
+            continue;
+        };
+        if ppid == 2 {
+            continue; // kernel thread
+        }
+        let cmd_raw = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        if cmd_raw.is_empty() {
+            continue;
+        }
+        let cmdline: String = cmd_raw
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(240)
+            .collect();
+        let selinux = fs::read_to_string(format!("/proc/{pid}/attr/current"))
+            .unwrap_or_default()
+            .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+            .to_string();
+        let exe = fs::read_link(format!("/proc/{pid}/exe"))
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let app_uid = cgroup_app_uid(pid).or_else(|| chain_app_uid(ppid));
+        let packages = app_uid
+            .map(|u| w.installed.get(&appid(u)).cloned().unwrap_or_default())
+            .unwrap_or_default();
+
+        let kind = if is_exempt_name(&name) || exe.starts_with("/data/adb") {
+            "system"
+        } else if framework_domain(&selinux) {
+            "manager"
+        } else if let Some(u) = app_uid {
+            let aid = appid(u);
+            if w.exempt_uids.contains(&aid) {
+                "manager"
+            } else if w.allowed.contains_key(&aid) {
+                "authorized"
+            } else if packages.is_empty() {
+                "unattributed"
+            } else {
+                "candidate"
+            }
+        } else {
+            "unattributed"
+        };
+
+        out.push(RootProc {
+            pid,
+            ppid,
+            app_uid,
+            name,
+            cmdline,
+            selinux,
+            kind,
+            packages,
+        });
+    }
+    out.sort_by_key(|p| p.pid);
+    out
+}

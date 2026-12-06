@@ -19,7 +19,7 @@ use std::{
 };
 use util::{log_event, ROOT};
 
-const VERSION: &str = "2.1.4";
+const VERSION: &str = "2.1.5";
 
 /// Files whose change triggers a config / whitelist reload.
 const WATCH_NAMES: [&str; 8] = [
@@ -395,6 +395,18 @@ fn cli(args: &[String]) {
                 "unattributed_samples": r.unattributed_samples,
             }));
         }
+        "root-procs" | "procs" => {
+            let cfg = Config::load();
+            let wl = whitelist::load(&cfg);
+            let processes = scanner::root_processes(&wl);
+            out_ok(json!({
+                "count": processes.len(),
+                "whitelist_complete": wl.complete,
+                "manager_packages": wl.manager_packages,
+                "managers": wl.managers,
+                "processes": processes,
+            }));
+        }
         "whitelist" => {
             let cfg = Config::load();
             let wl = whitelist::load(&cfg);
@@ -513,7 +525,8 @@ fn cli(args: &[String]) {
         _ => out_err(
             "unknown command; try: status scan whitelist custom-list custom-add <pkg> \
              custom-remove <pkg> manager-list manager-add <type> <pkg> manager-remove <pkg> \
-             config-get config-set <key> <value> log-tail [n] log-export log-text [n] log-clear stop",
+             config-get config-set <key> <value> root-procs log-tail [n] log-export log-text [n] \
+             log-clear stop",
         ),
     }
 }

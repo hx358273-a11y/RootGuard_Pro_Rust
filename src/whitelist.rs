@@ -13,31 +13,237 @@ use std::{
 
 pub const PACKAGES_LIST: &str = "/data/system/packages.list";
 
-/// Known root-manager apps as (type, package). Managers legitimately hold root
-/// (their WebUI spawns root shells under the manager's own UID), so they are
-/// exempt - but ONLY when that manager type is actually installed
-/// (ksu -> /data/adb/ksu, apatch -> /data/adb/ap, magisk -> /data/adb/magisk*).
-/// This stops a look-alike app from getting a free pass by copying a package name.
-/// More entries can be added in /data/adb/rootguard/known_managers.txt.
-/// "com.sukisu.ultra" is an unverified guess; absent packages are ignored.
-const BUILTIN_MANAGERS: [(&str, &str); 6] = [
-    ("ksu", "me.weishu.kernelsu"),
-    ("ksu", "com.sukisu.ultra"),
-    ("ksu", "com.sukisu.nova"), // default manager package found inside the user's ksud
-    ("apatch", "me.bmax.apatch"),
-    ("apatch", "me.yuki.folk"), // FolkPatch, seen on a real device
-    ("magisk", "com.topjohnwu.magisk"),
-];
+/// Magisk's manager package is fixed by the official app, and Magisk is the
+/// only supported manager that ships no daemon binary we could inspect.
+const MAGISK_MANAGER: &str = "com.topjohnwu.magisk";
+
+/// A root-manager app detected from the manager's own daemon binary instead
+/// of a hard-coded package list. Detection only succeeds when the manager
+/// family is really installed (/data/adb/ksu or /data/adb/ap) AND the package
+/// name is embedded in that daemon, so a look-alike app cannot become the
+/// manager by simply copying a package name.
+#[derive(Clone, Debug)]
+pub struct DetectedManager {
+    pub kind: &'static str,
+    pub package: String,
+    pub brand: String,
+}
 
 /// Multi-user UIDs are userId * 100000 + appId. Everything is keyed by appId.
 pub fn appid(uid: u32) -> u32 {
     uid % 100000
 }
 
+fn find_from(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if from >= hay.len() || needle.is_empty() {
+        return None;
+    }
+    hay[from..].windows(needle.len()).position(|w| w == needle).map(|p| p + from)
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    find_from(hay, needle, 0).is_some()
+}
+
+/// Package part before a ".ui.MainActivity" component string.
+fn package_before(data: &[u8], end: usize) -> Option<String> {
+    let mut start = end;
+    while start > 0 {
+        let b = data[start - 1];
+        if b.is_ascii_alphanumeric() || b == b'.' || b == b'_' {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    if end - start < 5 || end - start > 128 {
+        return None;
+    }
+    let s = std::str::from_utf8(&data[start..end]).ok()?;
+    if valid_package(s) {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
+/// Package part before a JNI class descriptor "Lcom/foo/Bar/ui/MainActivity;".
+fn package_before_descriptor(data: &[u8], end: usize) -> Option<String> {
+    let mut start = end;
+    while start > 0 {
+        let b = data[start - 1];
+        if b.is_ascii_alphanumeric() || b == b'_' || b == b'/' {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    let raw = std::str::from_utf8(&data[start..end]).ok()?.trim_start_matches('L');
+    if raw.is_empty() || raw.len() > 180 {
+        return None;
+    }
+    let pkg = raw.replace('/', ".");
+    if valid_package(&pkg) {
+        Some(pkg)
+    } else {
+        None
+    }
+}
+
+/// All package names embedded as a manager activity in a daemon binary.
+fn manager_components(data: &[u8]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut at = 0;
+    while let Some(pos) = find_from(data, b".ui.MainActivity", at) {
+        if let Some(pkg) = package_before(data, pos) {
+            if !out.contains(&pkg) {
+                out.push(pkg);
+            }
+        }
+        at = pos + 1;
+    }
+    let mut at = 0;
+    while let Some(pos) = find_from(data, b"/ui/MainActivity;", at) {
+        if let Some(pkg) = package_before_descriptor(data, pos) {
+            if !out.contains(&pkg) {
+                out.push(pkg);
+            }
+        }
+        at = pos + 1;
+    }
+    out
+}
+
+/// Installed package names found in a small metadata file (e.g. KernelSU's
+/// .dynamic_managers, which records the packages allowed to act as managers).
+fn installed_packages_in(data: &[u8], pkg_uid: &HashMap<String, u32>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < data.len() {
+        let b = data[i];
+        if b.is_ascii_alphanumeric() || b == b'.' || b == b'_' {
+            let start = i;
+            while i < data.len() {
+                let c = data[i];
+                if c.is_ascii_alphanumeric() || c == b'.' || c == b'_' {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if i - start >= 5 {
+                if let Ok(s) = std::str::from_utf8(&data[start..i]) {
+                    if s.contains('.') && valid_package(s) && pkg_uid.contains_key(s) {
+                        let owned = s.to_string();
+                        if !out.contains(&owned) {
+                            out.push(owned);
+                        }
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+const KSU_BINS: [&str; 3] = ["/data/adb/ksud", "/data/adb/ksu/bin/ksud", "/data/adb/ksu/ksud"];
+const KSU_DYNAMIC: &str = "/data/adb/ksu/.dynamic_managers";
+const APATCH_BINS: [&str; 4] =
+    ["/data/adb/apd", "/data/adb/ap/bin/apd", "/data/adb/fp/bin/fpd", "/data/adb/ap/bin/fpd"];
+
+fn brand_of(data: &[u8], fallback: &'static str, marker: &[u8]) -> String {
+    if contains(data, marker) {
+        String::from_utf8_lossy(marker).into_owned()
+    } else {
+        fallback.to_string()
+    }
+}
+
+/// KernelSU / SukiSU manager packages.
+///
+/// Priority:
+///   1. /data/adb/ksu/.dynamic_managers — the authoritative list of packages
+///      allowed to act as a (possibly renamed / hidden) manager;
+///   2. the "com.example.manager.ui.MainActivity" component embedded in ksud.
+/// Only packages that are actually installed are returned.
+fn detect_ksu(pkg_uid: &HashMap<String, u32>) -> Vec<DetectedManager> {
+    let mut brand = "KernelSU".to_string();
+    for path in KSU_BINS {
+        if let Ok(data) = fs::read(path) {
+            brand = brand_of(&data, "KernelSU", b"SukiSU");
+            break;
+        }
+    }
+
+    let mut out: Vec<DetectedManager> = Vec::new();
+    if let Ok(data) = fs::read(KSU_DYNAMIC) {
+        for pkg in installed_packages_in(&data, pkg_uid) {
+            out.push(DetectedManager { kind: "ksu", package: pkg, brand: brand.clone() });
+        }
+    }
+    if out.is_empty() {
+        for path in KSU_BINS {
+            if !Path::new(path).is_file() {
+                continue;
+            }
+            let Ok(data) = fs::read(path) else {
+                continue;
+            };
+            for pkg in manager_components(&data) {
+                if pkg_uid.contains_key(&pkg) {
+                    out.push(DetectedManager { kind: "ksu", package: pkg, brand: brand.clone() });
+                    break;
+                }
+            }
+            if !out.is_empty() {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// APatch / FolkPatch: /data/adb/ap/manager_package is authoritative; fall
+/// back to the same component scan inside apd / fpd.
+fn detect_apatch(pkg_uid: &HashMap<String, u32>) -> Option<DetectedManager> {
+    if let Ok(s) = fs::read_to_string("/data/adb/ap/manager_package") {
+        let n = s.trim();
+        if valid_package(n) && pkg_uid.contains_key(n) {
+            let brand = if Path::new("/data/adb/fp").is_dir() { "FolkPatch" } else { "APatch" };
+            return Some(DetectedManager {
+                kind: "apatch",
+                package: n.to_string(),
+                brand: brand.to_string(),
+            });
+        }
+    }
+    for path in APATCH_BINS {
+        if !Path::new(path).is_file() {
+            continue;
+        }
+        let Ok(data) = fs::read(path) else {
+            continue;
+        };
+        let brand = brand_of(&data, "APatch", b"FolkPatch");
+        for pkg in manager_components(&data) {
+            if pkg_uid.contains_key(&pkg) {
+                return Some(DetectedManager { kind: "apatch", package: pkg, brand });
+            }
+        }
+    }
+    None
+}
+
 #[derive(Serialize, Clone)]
 pub struct ManagerStatus {
     pub name: &'static str,
     pub status: String,
+    /// Manager package detected from ksud / apd (None when detection failed).
+    pub package: Option<String>,
+    /// KernelSU, SukiSU, APatch, FolkPatch, Magisk, ...
+    pub brand: Option<String>,
 }
 
 #[derive(Default)]
@@ -48,6 +254,9 @@ pub struct Whitelist {
     pub allowed: HashMap<u32, Vec<&'static str>>,
     /// appIds that are always exempt (root-manager apps, user extras)
     pub exempt_uids: HashSet<u32>,
+    /// Packages of the managers actually present on this device
+    /// (detected from ksud / apd, plus known_managers.txt and Magisk).
+    pub manager_packages: Vec<String>,
     pub managers: Vec<ManagerStatus>,
     /// true only when every detected manager list was read successfully.
     /// When false, findings are reported as "unverified_root".
@@ -62,6 +271,7 @@ impl Whitelist {
             "allowed_uids": self.allowed.len(),
             "installed_uids": self.installed.len(),
             "managers": self.managers,
+            "manager_packages": self.manager_packages,
             "errors": self.errors,
         })
     }
@@ -116,12 +326,25 @@ pub fn load(cfg: &Config) -> Whitelist {
         _ => false,
     };
 
-    // 2. exempt root-manager apps: built-in list + known_managers.txt
-    let mut managers: Vec<(String, String)> = BUILTIN_MANAGERS
-        .iter()
-        .map(|(k, p)| (k.to_string(), p.to_string()))
-        .collect();
+    // 2. Manager apps are detected from the manager's own daemon binary
+    // (ksud / apd), never from a hard-coded KernelSU package name. APatch also
+    // records /data/adb/ap/manager_package, which is authoritative. Additional
+    // forks can be listed in /data/adb/rootguard/known_managers.txt.
+    let ksu_managers = if ksu_dir { detect_ksu(&pkg_uid) } else { Vec::new() };
+    let ap_manager = if ap_dir { detect_apatch(&pkg_uid) } else { None };
+
+    let mut managers: Vec<(String, String)> = Vec::new();
+    if magisk_dir {
+        managers.push(("magisk".to_string(), MAGISK_MANAGER.to_string()));
+    }
+    for d in &ksu_managers {
+        managers.push((d.kind.to_string(), d.package.clone()));
+    }
+    if let Some(d) = &ap_manager {
+        managers.push((d.kind.to_string(), d.package.clone()));
+    }
     managers.extend(read_known_managers(&mut w.errors));
+
     for (kind, pkg) in &managers {
         if present(kind) {
             if let Some(uid) = pkg_uid.get(pkg) {
@@ -129,23 +352,18 @@ pub fn load(cfg: &Config) -> Whitelist {
             }
         }
     }
+    w.manager_packages = managers
+        .iter()
+        .filter(|(kind, _)| present(kind))
+        .map(|(_, pkg)| pkg.clone())
+        .collect();
+    w.manager_packages.sort();
+    w.manager_packages.dedup();
+
     // user-chosen extra exemptions apply unconditionally
     for n in &cfg.extra_exempt {
         if let Some(uid) = pkg_uid.get(n) {
             w.exempt_uids.insert(*uid);
-        }
-    }
-
-    // 2b. APatch (and forks) record their manager package in a file, so the
-    // manager is recognised even when its package name is not known above.
-    if ap_dir {
-        if let Ok(s) = fs::read_to_string("/data/adb/ap/manager_package") {
-            let n = s.trim();
-            if valid_package(n) {
-                if let Some(uid) = pkg_uid.get(n) {
-                    w.exempt_uids.insert(*uid);
-                }
-            }
         }
     }
 
@@ -167,14 +385,24 @@ pub fn load(cfg: &Config) -> Whitelist {
 
     if ap_dir {
         detected += 1;
+        let package = ap_manager.as_ref().map(|d| d.package.clone());
+        let brand = ap_manager.as_ref().map(|d| d.brand.clone());
+        let note = if package.is_none() { ", manager app not detected" } else { "" };
         match read_apatch(&mut w.allowed, &pkg_uid) {
             Ok(n) => w.managers.push(ManagerStatus {
                 name: "apatch",
-                status: format!("ok ({n} grants)"),
+                status: format!("ok ({n} grants{note})"),
+                package: package.clone(),
+                brand,
             }),
             Err(e) => {
                 complete = false;
-                w.managers.push(ManagerStatus { name: "apatch", status: format!("error: {e}") });
+                w.managers.push(ManagerStatus {
+                    name: "apatch",
+                    status: format!("error: {e}"),
+                    package,
+                    brand,
+                });
             }
         }
     }
@@ -185,25 +413,42 @@ pub fn load(cfg: &Config) -> Whitelist {
             Ok(n) => w.managers.push(ManagerStatus {
                 name: "magisk",
                 status: format!("ok ({n} grants)"),
+                package: Some(MAGISK_MANAGER.to_string()),
+                brand: Some("Magisk".into()),
             }),
             Err(e) => {
                 complete = false;
-                w.managers.push(ManagerStatus { name: "magisk", status: format!("error: {e}") });
+                w.managers.push(ManagerStatus {
+                    name: "magisk",
+                    status: format!("error: {e}"),
+                    package: Some(MAGISK_MANAGER.to_string()),
+                    brand: Some("Magisk".into()),
+                });
             }
         }
     }
 
     if ksu_dir {
         detected += 1;
+        let package = ksu_managers.first().map(|d| d.package.clone());
+        let brand = ksu_managers.first().map(|d| d.brand.clone());
+        let note = if package.is_none() { ", manager app not detected" } else { "" };
         match read_ksu(&mut w.allowed) {
             Ok(n) => w.managers.push(ManagerStatus {
                 name: "ksu",
-                status: format!("ok ({n} grants)"),
+                status: format!("ok ({n} grants{note})"),
+                package: package.clone(),
+                brand,
             }),
             Err(e) => {
                 // Unknown layout/version: do not guess. Use custom_whitelist.txt.
                 complete = false;
-                w.managers.push(ManagerStatus { name: "ksu", status: format!("error: {e}") });
+                w.managers.push(ManagerStatus {
+                    name: "ksu",
+                    status: format!("error: {e}"),
+                    package,
+                    brand,
+                });
             }
         }
     }
@@ -213,6 +458,8 @@ pub fn load(cfg: &Config) -> Whitelist {
         w.managers.push(ManagerStatus {
             name: "none",
             status: "no root manager directory found".into(),
+            package: None,
+            brand: None,
         });
     }
 
@@ -356,4 +603,80 @@ pub fn read_known_managers(errors: &mut Vec<String>) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// True when `pkg` is the manager app of an installed root framework.
+/// KernelSU / SukiSU packages are taken from the ksud binary and APatch from
+/// manager_package / apd, so no manager package is hard-coded here.
+pub fn is_manager_package(pkg: &str) -> bool {
+    if pkg == MAGISK_MANAGER {
+        return true;
+    }
+    let mut errs = Vec::new();
+    if read_known_managers(&mut errs).iter().any(|(_, p)| p == pkg) {
+        return true;
+    }
+    if Path::new("/data/adb/ksu").is_dir() {
+        let mut probe: HashMap<String, u32> = HashMap::new();
+        probe.insert(pkg.to_string(), 0);
+        if let Ok(data) = fs::read(KSU_DYNAMIC) {
+            if installed_packages_in(&data, &probe).iter().any(|p| p == pkg) {
+                return true;
+            }
+        }
+        for path in KSU_BINS {
+            if let Ok(data) = fs::read(path) {
+                if manager_components(&data).iter().any(|p| p == pkg) {
+                    return true;
+                }
+            }
+        }
+    }
+    if Path::new("/data/adb/ap").is_dir() {
+        if let Ok(s) = fs::read_to_string("/data/adb/ap/manager_package") {
+            if s.trim() == pkg {
+                return true;
+            }
+        }
+        for path in APATCH_BINS {
+            if let Ok(data) = fs::read(path) {
+                if manager_components(&data).iter().any(|p| p == pkg) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_packages_from_daemon_strings() {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"...\0/com.example.manager.ui.MainActivity\0");
+        data.extend_from_slice(b"...\0Lcom/example/slash/ui/MainActivity;\0");
+        let v = manager_components(&data);
+        assert!(v.contains(&"com.example.manager".to_string()), "{v:?}");
+        assert!(v.contains(&"com.example.slash".to_string()), "{v:?}");
+    }
+
+    #[test]
+    fn dynamic_manager_metadata_yields_installed_packages() {
+        let data = br#"[{"package":"com.example.mgr","cert_size":4096,"sha256":"deadbeef"},{"package":"com.other.app"}]"#;
+        let mut installed = HashMap::new();
+        installed.insert("com.example.mgr".to_string(), 1u32);
+        installed.insert("com.other.app".to_string(), 2u32);
+        let v = installed_packages_in(data, &installed);
+        assert!(v.contains(&"com.example.mgr".to_string()), "{v:?}");
+        assert!(v.contains(&"com.other.app".to_string()), "{v:?}");
+    }
+
+    #[test]
+    fn rejects_non_package_prefixes() {
+        let data = b"MainActivity\0abc.ui.MainActivity\0";
+        assert!(manager_components(data).is_empty());
+    }
 }

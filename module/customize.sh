@@ -16,7 +16,7 @@
 
 ui_print " "
 ui_print "*******************************"
-ui_print " RootGuard Pro (Rust) v2.1.4"
+ui_print " RootGuard Pro (Rust) v2.1.5"
 ui_print " monitor / uninstall build"
 ui_print "*******************************"
 

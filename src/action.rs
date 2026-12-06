@@ -54,18 +54,6 @@ const EXEMPT_NAMES: [&str; 13] = [
     "ueventd",
 ];
 
-/// Built-in root-manager packages. They are exempt from uninstallation even
-/// when manager detection failed, so a broken allowlist can never remove the
-/// user's root manager itself.
-const MANAGER_PACKAGES: [&str; 6] = [
-    "me.weishu.kernelsu",
-    "com.sukisu.ultra",
-    "com.sukisu.nova",
-    "me.bmax.apatch",
-    "me.yuki.folk",
-    "com.topjohnwu.magisk",
-];
-
 struct CmdOut {
     ok: bool,
     code: Option<i32>,
@@ -275,14 +263,12 @@ fn kill_cgroup(uid: u32) -> (u32, u32) {
 }
 
 fn is_protected_package(pkg: &str) -> bool {
-    if MANAGER_PACKAGES.contains(&pkg) {
-        return true;
-    }
     if pkg == "android" || pkg.starts_with("com.android.") || pkg.starts_with("com.google.android.") {
         return true;
     }
-    let mut errs = Vec::new();
-    whitelist::read_known_managers(&mut errs).iter().any(|(_, p)| p == pkg)
+    // Manager packages are detected from ksud / apd (plus known_managers.txt
+    // and the fixed Magisk package), never hard-coded for KernelSU.
+    whitelist::is_manager_package(pkg)
 }
 
 /// Active Device Admin components owned by `pkg`, e.g. "com.foo/.Admin".
@@ -658,7 +644,8 @@ mod tests {
     #[test]
     fn protected_packages_include_managers_and_system() {
         assert!(is_protected_package("com.android.settings"));
-        assert!(is_protected_package("me.weishu.kernelsu"));
+        assert!(is_protected_package("com.topjohnwu.magisk"));
+        assert!(is_protected_package("android"));
         assert!(!is_protected_package("com.example.app"));
     }
 }
