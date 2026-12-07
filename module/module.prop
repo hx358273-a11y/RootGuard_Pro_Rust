@@ -2,5 +2,5 @@ id=rootguard_pro
 name=RootGuard Pro (Rust)
 version=v2.1.6
 versionCode=216
-author=hx358273-a11y
+author=Zako~
 description=基於 Rust 的 Root 白名單即時監控與處置模組。monitor：只記錄；uninstall：凍結→擊殺→剝奪設備管理員/懸浮窗/無障礙→卸載（含多重安全閘，白名單不完整時一律放行）。支援 English / 繁體中文 / 简体中文 與 GitHub 更新檢查。GitHub:https://github.com/hx358273-a11y/RootGuard_Pro_Rust
