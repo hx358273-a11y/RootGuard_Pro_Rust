@@ -10,6 +10,8 @@ pub struct Config {
     pub scan_interval: u64,
     pub grace_ms: u64,
     pub extra_exempt: Vec<String>,
+    /// UI / installer language: "auto" | "en" | "zh-TW" | "zh-CN".
+    pub lang: String,
 }
 
 impl Default for Config {
@@ -20,6 +22,7 @@ impl Default for Config {
             scan_interval: 3,
             grace_ms: 1500,
             extra_exempt: vec![],
+            lang: "auto".into(),
         }
     }
 }
@@ -45,6 +48,15 @@ impl Config {
         c.mode = match c.mode.as_str() {
             "uninstall" => "uninstall".into(),
             _ => "monitor".into(),
+        };
+        // Unknown / missing language falls back to "auto" (the WebUI then
+        // follows navigator.language; the installer normally writes an
+        // explicit en / zh-TW / zh-CN value).
+        c.lang = match c.lang.as_str() {
+            "en" => "en".into(),
+            "zh-TW" | "zh_TW" | "zh-Hant" | "zh-Hant-TW" => "zh-TW".into(),
+            "zh-CN" | "zh_CN" | "zh-Hans" | "zh-Hans-CN" => "zh-CN".into(),
+            _ => "auto".into(),
         };
         c
     }

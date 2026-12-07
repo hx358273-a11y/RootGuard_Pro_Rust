@@ -8,7 +8,7 @@
 <title>RootGuard Pro</title>
 <link rel="stylesheet" href="style.css">
 </head>
-<body class="glass-on">
+<body class="glass-on booting">
 
 <div class="orb orb-a" aria-hidden="true"></div>
 <div class="orb orb-b" aria-hidden="true"></div>
@@ -191,6 +191,17 @@
           <input type="checkbox" id="vibrate-toggle" class="toggle-input">
           <span class="toggle-ui" aria-hidden="true"></span>
         </label>
+        <label class="setting" for="lang-select">
+          <div class="txt">
+            <div class="name">語言</div>
+            <div class="desc">English / 繁體中文 / 简体中文</div>
+          </div>
+          <select id="lang-select" class="lang-select" aria-label="Language">
+            <option value="en">English</option>
+            <option value="zh-TW">繁體中文</option>
+            <option value="zh-CN">简体中文</option>
+          </select>
+        </label>
       </div>
 
       <div class="card">
@@ -202,7 +213,7 @@
             <div class="desc">RootGuard Pro 作者</div>
           </div>
         </div>
-        <a class="link" id="author-github" href="https://github.com/hx358273-a11y/RootGuard_Pro_v2.1_Rust">github.com/hx358273-a11y/RootGuard_Pro_v2.1_Rust</a>
+        <a class="link" id="author-github" href="https://github.com/hx358273-a11y/RootGuard_Pro_Rust">github.com/hx358273-a11y/RootGuard_Pro_Rust</a>
         <p class="hint">點擊連結會在系統瀏覽器中開啟。</p>
       </div>
 
@@ -215,6 +226,16 @@
         <div class="kv"><span>版本</span><span id="about-version">—</span></div>
         <div class="kv"><span>模式</span><span id="about-mode">—</span></div>
         <div class="kv"><span>白名單</span><span id="about-wl">—</span></div>
+      </div>
+
+      <div class="card">
+        <div class="sub-title">更新</div>
+        <div class="kv"><span>目前版本</span><span id="update-current">—</span></div>
+        <p class="summary" id="update-state">尚未檢查</p>
+        <div class="row">
+          <button class="btn ghost small" id="btn-update">檢查更新</button>
+          <button class="btn ghost small" id="btn-release" hidden>前往下載</button>
+        </div>
       </div>
 
       <p class="footer-note">RootGuard Pro · Rust · 失敗即放行（fail-open）</p>
@@ -258,6 +279,7 @@
 <div id="error" role="alert"></div>
 <div id="toast" role="status" aria-live="polite"></div>
 
+<script src="i18n.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

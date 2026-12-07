@@ -172,7 +172,12 @@ fn detect_ksu(pkg_uid: &HashMap<String, u32>) -> Vec<DetectedManager> {
     let mut brand = "KernelSU".to_string();
     for path in KSU_BINS {
         if let Ok(data) = fs::read(path) {
-            brand = brand_of(&data, "KernelSU", b"SukiSU");
+            // SukiSU Ultra builds embed "sukisu" (lowercase) in their paths.
+            brand = if contains(&data, b"SukiSU") || contains(&data, b"sukisu") {
+                "SukiSU".to_string()
+            } else {
+                "KernelSU".to_string()
+            };
             break;
         }
     }
@@ -208,17 +213,26 @@ fn detect_ksu(pkg_uid: &HashMap<String, u32>) -> Vec<DetectedManager> {
 /// APatch / FolkPatch: /data/adb/ap/manager_package is authoritative; fall
 /// back to the same component scan inside apd / fpd.
 fn detect_apatch(pkg_uid: &HashMap<String, u32>) -> Option<DetectedManager> {
-    if let Ok(s) = fs::read_to_string("/data/adb/ap/manager_package") {
-        let n = s.trim();
-        if valid_package(n) && pkg_uid.contains_key(n) {
-            let brand = if Path::new("/data/adb/fp").is_dir() { "FolkPatch" } else { "APatch" };
-            return Some(DetectedManager {
-                kind: "apatch",
-                package: n.to_string(),
-                brand: brand.to_string(),
-            });
+    // 1. Explicit manager package file. FolkPatch builds may keep it under
+    //    /data/adb/fp instead of /data/adb/ap.
+    for path in ["/data/adb/ap/manager_package", "/data/adb/fp/manager_package"] {
+        if let Ok(s) = fs::read_to_string(path) {
+            let n = s.trim();
+            if valid_package(n) && pkg_uid.contains_key(n) {
+                let brand = if path.starts_with("/data/adb/fp") || Path::new("/data/adb/fp").is_dir() {
+                    "FolkPatch"
+                } else {
+                    "APatch"
+                };
+                return Some(DetectedManager {
+                    kind: "apatch",
+                    package: n.to_string(),
+                    brand: brand.to_string(),
+                });
+            }
         }
     }
+    // 2. The classic "<package>.ui.MainActivity" component in apd / fpd.
     for path in APATCH_BINS {
         if !Path::new(path).is_file() {
             continue;
@@ -231,6 +245,22 @@ fn detect_apatch(pkg_uid: &HashMap<String, u32>) -> Option<DetectedManager> {
             if pkg_uid.contains_key(&pkg) {
                 return Some(DetectedManager { kind: "apatch", package: pkg, brand });
             }
+        }
+    }
+    // 3. FolkPatch only references its manager as a plain package string (in
+    //    an APK-path helper), not as a MainActivity component. Accept any
+    //    installed package name embedded in apd / fpd. The binaries contain no
+    //    other installed-looking names, so this stays precise.
+    for path in APATCH_BINS {
+        if !Path::new(path).is_file() {
+            continue;
+        }
+        let Ok(data) = fs::read(path) else {
+            continue;
+        };
+        let brand = brand_of(&data, "APatch", b"FolkPatch");
+        if let Some(pkg) = installed_packages_in(&data, pkg_uid).into_iter().next() {
+            return Some(DetectedManager { kind: "apatch", package: pkg, brand });
         }
     }
     None
@@ -616,9 +646,9 @@ pub fn is_manager_package(pkg: &str) -> bool {
     if read_known_managers(&mut errs).iter().any(|(_, p)| p == pkg) {
         return true;
     }
+    let mut probe: HashMap<String, u32> = HashMap::new();
+    probe.insert(pkg.to_string(), 0);
     if Path::new("/data/adb/ksu").is_dir() {
-        let mut probe: HashMap<String, u32> = HashMap::new();
-        probe.insert(pkg.to_string(), 0);
         if let Ok(data) = fs::read(KSU_DYNAMIC) {
             if installed_packages_in(&data, &probe).iter().any(|p| p == pkg) {
                 return true;
@@ -633,14 +663,19 @@ pub fn is_manager_package(pkg: &str) -> bool {
         }
     }
     if Path::new("/data/adb/ap").is_dir() {
-        if let Ok(s) = fs::read_to_string("/data/adb/ap/manager_package") {
-            if s.trim() == pkg {
-                return true;
+        for path in ["/data/adb/ap/manager_package", "/data/adb/fp/manager_package"] {
+            if let Ok(s) = fs::read_to_string(path) {
+                if s.trim() == pkg {
+                    return true;
+                }
             }
         }
         for path in APATCH_BINS {
             if let Ok(data) = fs::read(path) {
                 if manager_components(&data).iter().any(|p| p == pkg) {
+                    return true;
+                }
+                if installed_packages_in(&data, &probe).iter().any(|p| p == pkg) {
                     return true;
                 }
             }
@@ -672,6 +707,18 @@ mod tests {
         let v = installed_packages_in(data, &installed);
         assert!(v.contains(&"com.example.mgr".to_string()), "{v:?}");
         assert!(v.contains(&"com.other.app".to_string()), "{v:?}");
+    }
+
+    #[test]
+    fn folkpatch_apk_path_snippet_is_recognised() {
+        // FolkPatch's apd only mentions its manager in this shell snippet;
+        // there is no *.ui.MainActivity component for it.
+        let data = br#"local apk_path=$(find /data/app -name "base.apk" -path "*/me.yuki.folk-*" 2>/dev/null | head -n 1)"#;
+        let mut installed = HashMap::new();
+        installed.insert("me.yuki.folk".to_string(), 10282u32);
+        installed.insert("com.example.other".to_string(), 10300u32);
+        let v = installed_packages_in(data, &installed);
+        assert_eq!(v, vec!["me.yuki.folk".to_string()]);
     }
 
     #[test]

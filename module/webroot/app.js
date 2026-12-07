@@ -1,7 +1,7 @@
 'use strict';
 
 const RG = '/data/adb/modules/rootguard_pro/bin/rootguardd';
-const GITHUB_AUTHOR = 'https://github.com/hx358273-a11y/RootGuard_Pro_v2.1_Rust';
+const GITHUB_AUTHOR = 'https://github.com/hx358273-a11y/RootGuard_Pro_Rust';
 const GITHUB_GLASS = 'https://github.com/Kyant0/AndroidLiquidGlass';
 const $ = (id) => document.getElementById(id);
 const PAGES = 4;
@@ -15,6 +15,8 @@ let modeArmed = false;
 let busy = false;
 let page = 0;
 let loadedProcs = false;
+let CURRENT_VERSION = '0.0.0';
+let latestReleaseUrl = 'https://github.com/hx358273-a11y/RootGuard_Pro_Rust/releases/latest';
 let wlState = { complete: false, managerPackages: [], managers: [] };
 
 const track = $('track');
@@ -88,14 +90,14 @@ function fmtMs(us) {
 
 function kindTag(kind) {
   const map = {
-    candidate: ['未授權', 'candidate'],
-    authorized: ['已授權', 'authorized'],
-    manager: ['管理器', 'manager'],
-    system: ['系統', 'system'],
-    unattributed: ['未歸屬', 'unattributed'],
-    exempt: ['豁免', 'manager']
+    candidate: [tr('未授權'), 'candidate'],
+    authorized: [tr('已授權'), 'authorized'],
+    manager: [tr('管理器'), 'manager'],
+    system: [tr('系統'), 'system'],
+    unattributed: [tr('未歸屬'), 'unattributed'],
+    exempt: [tr('豁免'), 'manager']
   };
-  const m = map[kind] || [kind || '未知', 'system'];
+  const m = map[kind] || [kind || tr('未知'), 'system'];
   return tag(m[0], m[1]);
 }
 
@@ -104,10 +106,10 @@ function kindTag(kind) {
 // Only [A-Za-z0-9_.-] tokens are ever placed into the command line.
 function cli(args) {
   for (const a of args) {
-    if (!/^[A-Za-z0-9_.-]+$/.test(a)) return Promise.reject(new Error('非法參數：' + a));
+    if (!/^[A-Za-z0-9_.-]+$/.test(a)) return Promise.reject(new Error(tr('非法參數：{arg}', { arg: a })));
   }
   if (typeof ksu === 'undefined' || typeof ksu.exec !== 'function') {
-    return Promise.reject(new Error('請從 KernelSU / APatch 管理器開啟此模組的 WebUI（此版本尚未提供外部瀏覽器模式）。'));
+    return Promise.reject(new Error(tr('請從 KernelSU / APatch 管理器開啟此模組的 WebUI（此版本尚未提供外部瀏覽器模式）。')));
   }
   const cmd = RG + ' --cli ' + args.join(' ');
   return new Promise((resolve, reject) => {
@@ -124,14 +126,14 @@ function cli(args) {
       try {
         const j = JSON.parse(String(text).trim());
         if (j.ok) finish(resolve, j.data);
-        else finish(reject, new Error(j.error || '未知錯誤'));
+        else finish(reject, new Error(j.error || tr('未知錯誤')));
       } catch (e) {
-        finish(reject, new Error('無法解析輸出：' + String(text).slice(0, 200)));
+        finish(reject, new Error(tr('無法解析輸出：{text}', { text: String(text).slice(0, 200) })));
       }
     };
-    const timer = setTimeout(() => finish(reject, new Error('逾時（30 秒）')), 30000);
+    const timer = setTimeout(() => finish(reject, new Error(tr('逾時（30 秒）'))), 30000);
     window[cb] = (errno, stdout, stderr) => {
-      if (errno) finish(reject, new Error(String(stderr || ('指令失敗 (' + errno + ')'))));
+      if (errno) finish(reject, new Error(String(stderr || tr('指令失敗 ({code})', { code: errno }))));
       else parse(stdout);
     };
     try {
@@ -367,12 +369,12 @@ function renderMode() {
   badge.classList.toggle('bad', currentMode === 'uninstall');
 
   $('mode-banner').textContent = currentMode === 'uninstall'
-    ? 'Uninstall 模式：已確認未授權的單一套件會被凍結、擊殺、拔除權限並卸載。'
-    : 'Monitor 模式：只記錄事件，不凍結、不擊殺、不變更權限、不移除任何應用。';
+    ? tr('Uninstall 模式：已確認未授權的單一套件會被凍結、擊殺、拔除權限並卸載。')
+    : tr('Monitor 模式：只記錄事件，不凍結、不擊殺、不變更權限、不移除任何應用。');
 
   const btn = $('btn-apply');
   btn.disabled = !changing || busy;
-  btn.textContent = !changing ? '目前模式' : (modeArmed ? '再按一次確認' : '確定套用');
+  btn.textContent = !changing ? tr('目前模式') : (modeArmed ? tr('再按一次確認') : tr('確定套用'));
   const danger = changing && pendingMode === 'uninstall';
   btn.classList.toggle('primary', !changing || pendingMode === 'monitor');
   btn.classList.toggle('danger', danger);
@@ -383,8 +385,8 @@ function renderMode() {
   warn.hidden = !risky;
   if (risky) {
     warn.textContent = modeArmed
-      ? '最後確認：啟用 uninstall 後，被判定未授權的 Root 應用會被直接卸載，資料無法復原。確定要啟用嗎？'
-      : '提醒：uninstall 會真的卸載套件（pm uninstall --user 0）。請先確認「白名單完整」，並在備用機測試。';
+      ? tr('最後確認：啟用 uninstall 後，被判定未授權的 Root 應用會被直接卸載，資料無法復原。確定要啟用嗎？')
+      : tr('提醒：uninstall 會真的卸載套件（pm uninstall --user 0）。請先確認「白名單完整」，並在備用機測試。');
   }
 }
 
@@ -408,7 +410,7 @@ async function applyMode() {
   try {
     const c = await cli(['config-set', 'mode', pendingMode]);
     showMode(c.mode);
-    toast('已切換為 ' + c.mode);
+    toast(tr('已切換為 {mode}', { mode: c.mode }));
     haptic([10, 30, 10]);
     await loadStatus();
     await loadWhitelist();
@@ -422,15 +424,19 @@ async function applyMode() {
 
 async function loadStatus() {
   const d = await cli(['status']);
-  const v = 'v' + d.version + ' · Rust';
-  $('version-line').textContent = v;
+  CURRENT_VERSION = d.version;
+  applyLanguage(d.config.lang);
+  $('version-line').textContent = 'v' + d.version + ' · Rust';
   $('about-version').textContent = 'v' + d.version;
+  $('update-current').textContent = 'v' + d.version;
   $('about-mode').textContent = d.config.mode;
-  $('stat-run').textContent = d.running ? '執行中' : '未執行';
+  $('stat-run').textContent = d.running ? tr('執行中') : tr('未執行');
   $('stat-run').classList.toggle('ok', !!d.running);
   $('stat-run').classList.toggle('bad', !d.running);
   $('run-dot').classList.toggle('on', !!d.running);
-  $('run-dot').title = d.running ? ('rootguardd 執行中 · pid ' + d.pid) : 'rootguardd 未執行';
+  $('run-dot').title = d.running
+    ? tr('rootguardd 執行中 · pid {pid}', { pid: d.pid })
+    : tr('rootguardd 未執行');
   showMode(d.config.mode);
 }
 
@@ -452,47 +458,49 @@ async function loadWhitelist() {
     managers: s.managers || []
   };
 
-  $('stat-wl').textContent = s.complete ? '完整' : '不完整';
+  $('stat-wl').textContent = s.complete ? tr('完整') : tr('不完整');
   $('stat-wl').classList.toggle('ok', !!s.complete);
   $('stat-wl').classList.toggle('bad', !s.complete);
-  $('about-wl').textContent = s.complete ? '完整' : '不完整（fail-open）';
+  $('about-wl').textContent = s.complete ? tr('完整') : tr('不完整（fail-open）');
 
   const brands = [];
   for (const m of wlState.managers) {
     if (m.package && brands.indexOf(m.brand || m.name) < 0) brands.push(m.brand || m.name);
   }
-  $('stat-mgr').textContent = brands.length ? brands.join(' / ') : (wlState.managerPackages.length ? wlState.managerPackages.length + ' 個' : '未偵測');
+  $('stat-mgr').textContent = brands.length
+    ? brands.join(' / ')
+    : (wlState.managerPackages.length ? tr('已偵測 {n} 個管理器', { n: wlState.managerPackages.length }) : tr('未偵測'));
   $('stat-mgr').title = wlState.managerPackages.join('\n');
 
   // Whitelist card
   $('wl-summary').textContent = wlState.managers.length
     ? wlState.managers.map(managerLabel).join('\n')
-    : '沒有讀到管理器授權名單。';
+    : tr('沒有讀到管理器授權名單。');
 
   const chips = $('wl-chips');
   clear(chips);
-  chips.appendChild(chip('授權 UID：' + s.allowed_uids, 'ok'));
-  chips.appendChild(chip('已安裝 UID：' + s.installed_uids));
-  chips.appendChild(chip('白名單' + (s.complete ? '完整' : '不完整'), s.complete ? 'ok' : 'bad'));
+  chips.appendChild(chip(tr('授權 UID：{n}', { n: s.allowed_uids }), 'ok'));
+  chips.appendChild(chip(tr('已安裝 UID：{n}', { n: s.installed_uids })));
+  chips.appendChild(chip(s.complete ? tr('白名單完整') : tr('白名單不完整'), s.complete ? 'ok' : 'bad'));
 
   const box = $('wl-list');
   clear(box);
   for (const a of d.allowed) {
     box.appendChild(itemRow(
-      (a.packages.join(', ') || '(未安裝)') + '  uid=' + a.uid,
+      (a.packages.join(', ') || tr('(未安裝)')) + '  uid=' + a.uid,
       a.sources,
       null
     ));
   }
   for (const e of d.exempt_uids) {
     box.appendChild(itemRow(
-      (e.packages.join(', ') || '(未安裝)') + '  uid=' + e.uid,
-      ['豁免'],
+      (e.packages.join(', ') || tr('(未安裝)')) + '  uid=' + e.uid,
+      [tr('豁免')],
       null
     ));
   }
   if (!d.allowed.length && !d.exempt_uids.length) {
-    box.appendChild(emptyRow('目前沒有授權或豁免的 UID。'));
+    box.appendChild(emptyRow(tr('目前沒有授權或豁免的 UID。')));
   }
   renderCustom(d.custom);
 }
@@ -505,7 +513,7 @@ function itemRow(text, tags, right) {
   const line = document.createElement('div');
   line.className = 'line';
   for (const t of tags || []) {
-    const cls = t === 'custom' ? 'custom' : (t === '豁免' ? 'manager' : t);
+    const cls = t === 'custom' ? 'custom' : (t === tr('豁免') ? 'manager' : t);
     line.appendChild(tag(t, cls));
   }
   grow.appendChild(line);
@@ -541,12 +549,12 @@ function renderCustom(list) {
     name.className = 'grow';
     const line = document.createElement('div');
     line.className = 'line';
-    line.appendChild(tag('自訂', 'custom'));
+    line.appendChild(tag(tr('自訂'), 'custom'));
     line.appendChild(document.createTextNode(p));
     name.appendChild(line);
     const btn = document.createElement('button');
     btn.className = 'btn ghost small danger-text';
-    btn.textContent = '移除';
+    btn.textContent = tr('移除');
     btn.addEventListener('click', () => guard(async () => {
       renderCustom(await cli(['custom-remove', p]));
       await loadWhitelist();
@@ -555,41 +563,43 @@ function renderCustom(list) {
     row.appendChild(btn);
     box.appendChild(row);
   }
-  if (!list.length) box.appendChild(emptyRow('尚未加入自訂白名單。'));
+  if (!list.length) box.appendChild(emptyRow(tr('尚未加入自訂白名單。')));
 }
 
 async function addCustom(p) {
   const pkg = String(p || '').trim();
-  if (!pkg) throw new Error('請輸入套件名稱');
+  if (!pkg) throw new Error(tr('請輸入套件名稱'));
   renderCustom(await cli(['custom-add', pkg]));
   $('pkg').value = '';
   await loadWhitelist();
-  toast('已加入自訂白名單：' + pkg);
+  toast(tr('已加入自訂白名單：{pkg}', { pkg }));
 }
 
 /* ------------------------------------------------------------------ procs --- */
 
 async function loadProcs() {
-  $('proc-summary').textContent = '讀取中…';
+  $('proc-summary').textContent = tr('讀取中…');
   const d = await cli(['root-procs']);
   const list = d.processes || [];
-  $('proc-summary').textContent = 'UID 0 進程：' + list.length + ' 個 · 白名單'
-    + (d.whitelist_complete ? '完整' : '不完整');
+  $('proc-summary').textContent = tr('UID 0 進程：{n} 個 · 白名單{state}', {
+    n: list.length,
+    state: d.whitelist_complete ? tr('完整') : tr('不完整')
+  });
 
   const chips = $('proc-chips');
   clear(chips);
   const counts = { candidate: 0, authorized: 0, manager: 0, system: 0, unattributed: 0 };
   for (const p of list) counts[p.kind] = (counts[p.kind] || 0) + 1;
-  if (counts.candidate) chips.appendChild(chip('未授權 ' + counts.candidate, 'bad'));
-  if (counts.authorized) chips.appendChild(chip('已授權 ' + counts.authorized, 'ok'));
-  if (counts.manager) chips.appendChild(chip('管理器 ' + counts.manager));
-  if (counts.system) chips.appendChild(chip('系統 ' + counts.system));
-  if (counts.unattributed) chips.appendChild(chip('未歸屬 ' + counts.unattributed, 'warn'));
+  if (counts.candidate) chips.appendChild(chip(tr('未授權 {n}', { n: counts.candidate }), 'bad'));
+  if (counts.authorized) chips.appendChild(chip(tr('已授權 {n}', { n: counts.authorized }), 'ok'));
+  if (counts.manager) chips.appendChild(chip(tr('管理器 {n}', { n: counts.manager })));
+  if (counts.system) chips.appendChild(chip(tr('系統 {n}', { n: counts.system })));
+  if (counts.unattributed) chips.appendChild(chip(tr('未歸屬 {n}', { n: counts.unattributed }), 'warn'));
 
   const box = $('proc-list');
   clear(box);
   for (const p of list) box.appendChild(procRow(p));
-  if (!list.length) box.appendChild(emptyRow('目前沒有 UID 0 的進程。'));
+  if (!list.length) box.appendChild(emptyRow(tr('目前沒有 UID 0 的進程。')));
 }
 
 function procRow(p) {
@@ -610,15 +620,20 @@ function procRow(p) {
 
   const meta = document.createElement('div');
   meta.className = 'meta';
-  meta.textContent = 'pid ' + p.pid + ' · ppid ' + p.ppid + ' · root(uid 0)'
-    + (p.app_uid ? ' · app uid ' + p.app_uid : ' · app uid 未歸屬');
+  meta.textContent = p.app_uid
+    ? tr('pid {pid} · ppid {ppid} · root(uid 0) · app uid {uid}', {
+        pid: p.pid, ppid: p.ppid, uid: p.app_uid
+      })
+    : tr('pid {pid} · ppid {ppid} · root(uid 0) · app uid 未歸屬', {
+        pid: p.pid, ppid: p.ppid
+      });
   grow.appendChild(meta);
 
   const pkg = document.createElement('div');
   pkg.className = 'meta';
   pkg.textContent = p.packages && p.packages.length
-    ? '套件：' + p.packages.join(', ')
-    : '套件：—';
+    ? tr('套件：{pkgs}', { pkgs: p.packages.join(', ') })
+    : tr('套件：—');
   grow.appendChild(pkg);
 
   const cmd = document.createElement('div');
@@ -635,16 +650,18 @@ function procRow(p) {
 async function doScan() {
   const d = await cli(['scan']);
   $('scan-time').textContent = fmtMs(d.elapsed_us);
-  $('scan-summary').textContent = '已掃描 ' + d.scanned + ' 個進程 · '
-    + JSON.stringify(d.counts);
+  $('scan-summary').textContent = tr('已掃描 {n} 個進程 · {counts}', {
+    n: d.scanned,
+    counts: JSON.stringify(d.counts)
+  });
 
   const chips = $('scan-chips');
   clear(chips);
-  chips.appendChild(chip('白名單' + (d.whitelist.complete ? '完整' : '不完整'), d.whitelist.complete ? 'ok' : 'bad'));
-  if (d.counts.candidates) chips.appendChild(chip('未授權 ' + d.counts.candidates, 'bad'));
-  if (d.counts.authorized) chips.appendChild(chip('已授權 ' + d.counts.authorized, 'ok'));
-  if (d.counts.exempt) chips.appendChild(chip('豁免 ' + d.counts.exempt));
-  if (d.counts.unattributed) chips.appendChild(chip('未歸屬 ' + d.counts.unattributed, 'warn'));
+  chips.appendChild(chip(d.whitelist.complete ? tr('白名單完整') : tr('白名單不完整'), d.whitelist.complete ? 'ok' : 'bad'));
+  if (d.counts.candidates) chips.appendChild(chip(tr('未授權 {n}', { n: d.counts.candidates }), 'bad'));
+  if (d.counts.authorized) chips.appendChild(chip(tr('已授權 {n}', { n: d.counts.authorized }), 'ok'));
+  if (d.counts.exempt) chips.appendChild(chip(tr('豁免 {n}', { n: d.counts.exempt })));
+  if (d.counts.unattributed) chips.appendChild(chip(tr('未歸屬 {n}', { n: d.counts.unattributed }), 'warn'));
 
   const box = $('findings');
   clear(box);
@@ -656,7 +673,7 @@ async function doScan() {
 
     const line = document.createElement('div');
     line.className = 'line';
-    line.appendChild(tag(f.kind === 'unauthorized_root' ? '未授權' : '未驗證', 'candidate'));
+    line.appendChild(tag(f.kind === 'unauthorized_root' ? tr('未授權') : tr('未驗證'), 'candidate'));
     const nm = document.createElement('span');
     nm.style.fontWeight = '650';
     nm.textContent = f.name || ('pid ' + f.pid);
@@ -678,12 +695,12 @@ async function doScan() {
       const pkg = f.packages[0];
       const add = document.createElement('button');
       add.className = 'btn ghost small';
-      add.textContent = '加入白名單';
+      add.textContent = tr('加入白名單');
       let armed = false;
       add.addEventListener('click', () => {
         if (!armed) {
           armed = true;
-          add.textContent = '再按一次確認';
+          add.textContent = tr('再按一次確認');
           haptic(10);
           return;
         }
@@ -691,14 +708,14 @@ async function doScan() {
           await cli(['custom-add', pkg]);
           await doScan();
           await loadWhitelist();
-          toast('已加入白名單：' + pkg);
+          toast(tr('已加入白名單：{pkg}', { pkg }));
         });
       });
       row.appendChild(add);
     }
     box.appendChild(row);
   }
-  if (!d.findings.length) box.appendChild(emptyRow('沒有發現未授權的 Root 進程。'));
+  if (!d.findings.length) box.appendChild(emptyRow(tr('沒有發現未授權的 Root 進程。')));
   haptic(12);
 }
 
@@ -706,14 +723,16 @@ async function doScan() {
 
 async function loadLog() {
   const lines = await cli(['log-tail', '50']);
-  $('log').textContent = lines.length ? lines.join('\n') : '（沒有日誌）';
+  $('log').textContent = lines.length ? lines.join('\n') : tr('（沒有日誌）');
 }
 
 async function exportLog() {
   const d = await apiCall('log-export');
   const path = (d && typeof d.path === 'string') ? d.path : '';
-  $('export-result').textContent = path ? ('已匯出，儲存路徑：' + path) : '已匯出，但未取得儲存路徑。';
-  toast(path ? '日誌已匯出至 Download' : '日誌已匯出');
+  $('export-result').textContent = path
+    ? tr('已匯出，儲存路徑：{path}', { path })
+    : tr('已匯出，但未取得儲存路徑。');
+  toast(path ? tr('日誌已匯出至 Download') : tr('日誌已匯出'));
 }
 
 async function copyText(text) {
@@ -747,16 +766,16 @@ async function shareLog() {
   if (d && typeof d.text === 'string' && !d.empty) text = d.text;
   if (!text) {
     const lines = await cli(['log-tail', '200']);
-    text = (lines && lines.length) ? lines.join('\n') : '（沒有日誌）';
+    text = (lines && lines.length) ? lines.join('\n') : tr('（沒有日誌）');
   }
   if (typeof navigator.share === 'function') {
     try {
-      await navigator.share({ title: 'RootGuard Pro 日誌', text: text });
-      $('export-result').textContent = '已開啟系統分享面板。';
+      await navigator.share({ title: tr('RootGuard Pro 日誌'), text: text });
+      $('export-result').textContent = tr('已開啟系統分享面板。');
       return;
     } catch (e) {
       if (e && e.name === 'AbortError') {
-        $('export-result').textContent = '已取消分享。';
+        $('export-result').textContent = tr('已取消分享。');
         return;
       }
       // No share target / unsupported payload: use the clipboard instead.
@@ -764,9 +783,9 @@ async function shareLog() {
   }
   const copied = await copyText(text);
   $('export-result').textContent = copied
-    ? '已複製日誌到剪貼簿。'
-    : '此環境不支援分享與剪貼簿，請改用「匯出至 Download」。';
-  toast(copied ? '已複製日誌' : '無法開啟分享');
+    ? tr('已複製日誌到剪貼簿。')
+    : tr('此環境不支援分享與剪貼簿，請改用「匯出至 Download」。');
+  toast(copied ? tr('已複製日誌') : tr('無法開啟分享'));
 }
 
 /* --------------------------------------------------------------- settings --- */
@@ -786,12 +805,27 @@ function initSettings() {
   $('glass-toggle').addEventListener('change', (e) => {
     applyGlass(e.target.checked);
     haptic(8);
-    toast(e.target.checked ? '已啟用液態玻璃底欄' : '已關閉液態玻璃底欄');
+    toast(e.target.checked ? tr('已啟用液態玻璃底欄') : tr('已關閉液態玻璃底欄'));
   });
   $('vibrate-toggle').addEventListener('change', (e) => {
     storeSet(VIBE_KEY, e.target.checked ? '1' : '0');
     if (e.target.checked) haptic(15);
   });
+
+  $('lang-select').addEventListener('change', (e) => guard(async () => {
+    const value = e.target.value;
+    try {
+      await cli(['config-set', 'lang', value]);
+      storeSet('rg.lang', value);
+      location.reload();
+    } catch (err) {
+      e.target.value = LANG;
+      throw err;
+    }
+  }));
+
+  $('btn-update').addEventListener('click', () => guard(() => checkUpdate(true)));
+  $('btn-release').addEventListener('click', () => openExternal(latestReleaseUrl));
 
   for (const [id, url] of [['author-github', GITHUB_AUTHOR], ['glass-github', GITHUB_GLASS]]) {
     const a = $(id);
@@ -812,7 +846,68 @@ function openExternal(url) {
       return;
     } catch (_) { /* fall through */ }
   }
-  try { window.open(url, '_blank', 'noopener'); } catch (_) { toast('無法開啟連結'); }
+  try { window.open(url, '_blank', 'noopener'); } catch (_) { toast(tr('無法開啟連結')); }
+}
+
+/* ---------------------------------------------------------------- update --- */
+
+const UPDATE_API = 'https://api.github.com/repos/hx358273-a11y/RootGuard_Pro_Rust/releases/latest';
+const UPDATE_PAGE = 'https://github.com/hx358273-a11y/RootGuard_Pro_Rust/releases/latest';
+const UPDATE_KEY = 'rg.update';
+
+function cmpVer(a, b) {
+  const pa = String(a).replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = String(b).replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const n = Math.max(pa.length, pb.length);
+  for (let i = 0; i < n; i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+function showUpdate(tag, url) {
+  latestReleaseUrl = url || UPDATE_PAGE;
+  const latest = String(tag || '').replace(/^v/i, '');
+  const newer = cmpVer(latest, CURRENT_VERSION) > 0;
+  $('update-state').textContent = newer
+    ? tr('發現新版本 {v}', { v: 'v' + latest })
+    : tr('已是最新版本（{v}）', { v: 'v' + CURRENT_VERSION });
+  $('btn-release').hidden = !newer;
+  const settingsTab = document.querySelector('.tab[data-page="3"]');
+  if (settingsTab) settingsTab.classList.toggle('has-update', newer);
+}
+
+async function checkUpdate(manual) {
+  if (!manual) {
+    try {
+      const cached = JSON.parse(storeGet(UPDATE_KEY, 'null') || 'null');
+      if (cached && cached.tag && Date.now() - cached.ts < 6 * 3600 * 1000) {
+        showUpdate(cached.tag, cached.url);
+        return;
+      }
+    } catch (_) { /* ignore broken cache */ }
+  }
+  $('update-state').textContent = tr('檢查中…');
+  $('btn-release').hidden = true;
+  try {
+    const res = await fetch(UPDATE_API, {
+      cache: 'no-store',
+      headers: { Accept: 'application/vnd.github+json' }
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const j = await res.json();
+    const tag = String(j.tag_name || j.name || '').replace(/^v/i, '');
+    if (!tag) throw new Error('no tag');
+    const url = j.html_url || UPDATE_PAGE;
+    storeSet(UPDATE_KEY, JSON.stringify({ ts: Date.now(), tag, url }));
+    showUpdate(tag, url);
+  } catch (e) {
+    $('update-state').textContent = tr('無法檢查更新（{err}）', {
+      err: String((e && e.message) || e).slice(0, 80)
+    });
+    $('btn-release').hidden = true;
+  }
 }
 
 /* ------------------------------------------------------------------- bind --- */
@@ -852,21 +947,27 @@ function bindActions() {
   $('btn-clear').addEventListener('click', () => guard(async () => {
     await cli(['log-clear']);
     await loadLog();
-    $('export-result').textContent = '日誌已清空。';
-    toast('日誌已清空');
+    $('export-result').textContent = tr('日誌已清空。');
+    toast(tr('日誌已清空'));
   }));
 }
 
-function init() {
+async function init() {
   bindNavigation();
   bindActions();
   initSettings();
   renderMode();
   goPage(0, true);
-  guard(async () => {
+  try {
     await loadStatus();
     await loadWhitelist();
-  });
+    // Cached update state is shown immediately; a manual check bypasses it.
+    checkUpdate(false).catch(() => {});
+  } catch (e) {
+    showError(e);
+  } finally {
+    document.body.classList.remove('booting');
+  }
 }
 
 init();

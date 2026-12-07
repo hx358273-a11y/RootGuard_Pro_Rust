@@ -19,7 +19,7 @@ use std::{
 };
 use util::{log_event, ROOT};
 
-const VERSION: &str = "2.1.5";
+const VERSION: &str = "2.1.6";
 
 /// Files whose change triggers a config / whitelist reload.
 const WATCH_NAMES: [&str; 8] = [
@@ -361,6 +361,15 @@ fn config_set(key: &str, value: &str) -> Result<Config, String> {
         "enabled" => c.enabled = range(value, 0, 1)? as u8,
         "scan_interval" => c.scan_interval = range(value, 1, 60)?,
         "grace_ms" => c.grace_ms = range(value, 500, 10000)?,
+        "lang" => {
+            c.lang = match value {
+                "en" => "en".into(),
+                "zh-TW" => "zh-TW".into(),
+                "zh-CN" => "zh-CN".into(),
+                "auto" => "auto".into(),
+                _ => return Err("lang must be en, zh-TW, zh-CN or auto".into()),
+            };
+        }
         _ => return Err("unknown config key".into()),
     }
     c.save().map_err(|e| e.to_string())?;
@@ -476,7 +485,7 @@ fn cli(args: &[String]) {
                 Ok(c) => out_ok(json!(c)),
                 Err(e) => out_err(&e),
             },
-            _ => out_err("usage: config-set <mode|enabled|scan_interval|grace_ms> <value>"),
+            _ => out_err("usage: config-set <mode|enabled|scan_interval|grace_ms|lang> <value>"),
         },
         "log-tail" => {
             let n = args
